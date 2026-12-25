@@ -200,7 +200,7 @@ proc woken(ctx: TestContext, manner: Str) -> Result[model.Wake, Error] {
       return Ok(view.wake)
     } else {
       turns += 1
-      assert turns < 6, "the owner spins"
+      assert turns == 1, "the owner woke before the visitor had left"
       assert time.monotonic()? - begun < 10000000000, "the owner missed the visitor"
       gate.park(at.door, time.now() + 15000, time.now())
     }
@@ -209,8 +209,32 @@ proc woken(ctx: TestContext, manner: Str) -> Result[model.Wake, Error] {
 
 test e_a_visitor_wakes_the_owner { |ctx| assert woken(ctx, "leave")? == model.Signalled("k", "leave") }
 
-# The owner answers the knock at once, finds nothing yet, and must not go back to sleep past the commit.
+# The visitor knocks a second before it commits, and the owner must not take the knock for the commit.
 test e_a_visitor_that_commits_late_wakes_the_owner { |ctx| assert woken(ctx, "slow")? == model.Signalled("k", "slow") }
+
+test e_no_visit_in_a_burst_is_missed { |ctx|
+  let at = rests("burst")?
+  defer at.path.parent().remove()
+  assert runtime.signal(at.owner.db, "a", "k", null, 0)? == .Delivered
+  let xsh = ctx.xsh_bin
+  let path = at.path
+  let _ = lab.go(at.owner, .Await(0, ["k0"], null), 0)?
+  let guest = spawn run $xsh fixtures/visitor.xsh -- $path burst ?
+  var seen = 0
+  while seen < 60 {
+    if let .Advance(view) = runtime.next(at.owner, 0)? {
+      assert view.wake == model.Signalled(f"k{seen}", seen)
+      seen += 1
+      let _ = runtime.commit(at.owner, view, drive.just(.Await(seen, [f"k{seen}"], null)), 0)?
+    } else {
+      let begun = time.monotonic()?
+      gate.park(at.door, 20000, 0)
+      assert time.monotonic()? - begun < 19000000000, f"visit {seen} was missed"
+    }
+  }
+  assert (wait guest).ok
+  gate.shut(at.door)
+}
 
 test e_a_visitor_dead_after_commit_wakes_the_owner { |ctx|
   assert woken(ctx, "die-after")? == model.Signalled("k", "die-after")
