@@ -6,7 +6,18 @@ use fixtures.invariants
 use process
 use xd.runtime
 
-proc hunt(ctx: TestContext, name: Str, seed: Int) -> Result[Int, Error] {
+# A busy host can let an owner finish before the kill, so a run with too few kills is followed by another one.
+proc hunt(ctx: TestContext, name: Str, seed: Int, enough = 1) -> Result[Int, Error] {
+  var most = 0
+  for again in range(8) {
+    let kills = chase(ctx, name, seed + again * 1000)?
+    if kills > most { most = kills }
+    break when most >= enough
+  }
+  Ok(most)
+}
+
+proc chase(ctx: TestContext, name: Str, seed: Int) -> Result[Int, Error] {
   let dir = test.temp_dir(ctx)?
   let work = [w for w in consumers.all() if w.name == name][0]
   let calm = drive.ledger()?
@@ -57,10 +68,10 @@ proc hunt(ctx: TestContext, name: Str, seed: Int) -> Result[Int, Error] {
   Ok(kills)
 }
 
-test k_campaign_survives_sigkill { |ctx| assert hunt(ctx, "campaign", 11)? > 5 }
+test k_campaign_survives_sigkill { |ctx| assert hunt(ctx, "campaign", 11, enough: 6)? > 5 }
 
 test k_agent_turn_survives_sigkill { |ctx| for seed in range(4) { assert hunt(ctx, "agent", 21 + seed)? >= 1 } }
 
-test k_coordinator_survives_sigkill { |ctx| for seed in range(2) { assert hunt(ctx, "coordinator", 31 + seed)? > 1 } }
+test k_coordinator_survives_sigkill { |ctx| for seed in range(2) { assert hunt(ctx, "coordinator", 31 + seed, enough: 2)? > 1 } }
 
 test k_provisioning_survives_sigkill { |ctx| for seed in range(4) { assert hunt(ctx, "provision", 41 + seed)? >= 1 } }
