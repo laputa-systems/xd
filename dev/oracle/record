@@ -1,12 +1,12 @@
 #!/bin/sh
 # Run the scenarios on the pinned Pi Durable and compare the traces with the recorded ones.
-# Usage: dev/oracle/record DIRECTORY. Needs git, npm, jq and a Node that strips types; uses the network.
+# Usage: dev/oracle/record DIRECTORY. Needs git, npm, jaq and a Node that strips types; uses the network.
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 mkdir -p "${1:?usage: dev/oracle/record DIRECTORY}"
 pi=$(CDPATH='' cd -- "$1" && pwd)
-repository=$(jq -r .oracle.repository "$here/conformance/cases.json")
-revision=$(jq -r .oracle.revision "$here/conformance/cases.json")
+repository=$(jaq -r .oracle.repository "$here/conformance/cases.json")
+revision=$(jaq -r .oracle.revision "$here/conformance/cases.json")
 
 if [ ! -d "$pi/.git" ]; then
   git init -q "$pi"
