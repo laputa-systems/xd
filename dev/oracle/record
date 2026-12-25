@@ -1,0 +1,25 @@
+#!/bin/sh
+# Run the scenarios on the pinned Pi Durable and compare the traces with the recorded ones.
+# Usage: dev/oracle/record DIRECTORY. Needs git, npm, jq and a Node that strips types; uses the network.
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+mkdir -p "${1:?usage: dev/oracle/record DIRECTORY}"
+pi=$(CDPATH='' cd -- "$1" && pwd)
+repository=$(jq -r .oracle.repository "$here/conformance/cases.json")
+revision=$(jq -r .oracle.revision "$here/conformance/cases.json")
+
+if [ ! -d "$pi/.git" ]; then
+  git init -q "$pi"
+  git -C "$pi" fetch -q --depth 1 "$repository" "$revision"
+  git -C "$pi" checkout -q --detach FETCH_HEAD
+fi
+[ "$(git -C "$pi" rev-parse HEAD)" = "$revision" ] || { echo "record: $pi is not at $revision" >&2; exit 1; }
+cd "$pi"
+[ -d node_modules ] || npm ci --ignore-scripts
+# The build of this revision writes its output and then reports one type error.
+[ -d packages/ai/dist ] || (cd packages/ai && npm run build) || [ -d packages/ai/dist ]
+cp "$here/dev/oracle/trace.ts" packages/durable/test/xd-trace.ts
+cd packages/durable
+node --conditions=source --experimental-strip-types test/xd-trace.ts "$here/conformance/pi/scenarios.json" > "$pi/traces.json"
+cmp "$pi/traces.json" "$here/conformance/pi/traces.json"
+echo "record: same traces"
