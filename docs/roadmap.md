@@ -1,19 +1,30 @@
 # xd — durable execution in XSH
 
-Status: **planning only / blocked on prerequisites** (2026-12-25). Proposed Tier 2. No implementation or fleet rollout authorized by this roadmap. xd is an XSH-native, general-purpose durable execution substrate, not a second agent harness. The first production consumer is the usr fleet coordinator through xfx. No Pi, Roam, Node, Bun, TypeScript, Temporal service or external scheduler in the shipped dependency closure.
+Status: **D0–D3 authorized and in progress** (owner direction 2026-12-25). Tier 2. The generic runtime does not wait for usr or xfx; only consumer integration does. Production adoption needs separate owner approval. xd is an XSH-native, general-purpose durable execution substrate, not a second agent harness. The first production consumer is the usr fleet coordinator through xfx. No Pi, Roam, Node, Bun, TypeScript, Temporal service or external scheduler in the shipped dependency closure.
 
 ## Sequencing and ownership
 
-1. **Hard gate U:** finish usr's [TypeScript-to-XSH campaign](https://github.com/joshuarli/usr/blob/main/docs/roadmap.md#campaign-typescript-to-xsh-port), including slices 4–6, with the bridge CLI, owner effects, admission, leases, journals, worker lifecycle and policy in XSH. Existing irreducible vendor SDK/host adapters allowed by that campaign may remain; the xd/xfx coordinator path itself must not depend on them. Require landed parity evidence, updated JS allowlist, clean representative native fleet tests and stable command/receipt contracts. Do not duplicate or interrupt the active migration. At the survey revision, slices 1–3 and parts of slice 4 are done; lifecycle/admission and later adapter slices remain.
-2. **Hard gate X:** finish xfx X3–X5, including existing milestone approvals, native qualification and the [future durable execution boundary](https://github.com/laputa-systems/xfx/blob/main/docs/roadmap.md#future-durable-execution-boundary-owner-direction-2026-12-25). XFX remains a standalone harness with a typed serializable turn-state/effect contract, tested without xd. X2 is closed; X3 is not yet authorized. Do not make xd a prerequisite for existing parity work.
-3. Only after both gates and owner approval begin D0 implementation campaign. Until then, roadmap and read-only research only. Re-survey current landed revisions, runtime APIs and consumer contracts at gate; freeze exact pins and acceptance denominator. Do not start a parallel usr rewrite.
+The owner moved the hard gates from implementation to consumer integration on 2026-12-25:
+
+| Milestones | Gate |
+| --- | --- |
+| D0–D3 | None. Autonomous implementation and hillclimbing are authorized. |
+| D4 | Gate X. |
+| D5–D6 | Gate U and a qualified D4. |
+| D7 and any production use | Explicit owner approval. |
+
+xd work takes no resources from Tier 1 projects, does not touch the usr migration and proposes no speculative xfx change.
+
+1. **Gate U (before D5):** finish usr's [TypeScript-to-XSH campaign](https://github.com/joshuarli/usr/blob/main/docs/roadmap.md#campaign-typescript-to-xsh-port), including slices 4–6, with the bridge CLI, owner effects, admission, leases, journals, worker lifecycle and policy in XSH. Existing irreducible vendor SDK/host adapters allowed by that campaign may remain; the xd/xfx coordinator path itself must not depend on them. Require landed parity evidence, updated JS allowlist, clean representative native fleet tests and stable command/receipt contracts. Do not duplicate or interrupt the active migration. At the survey revision, slices 1–3 and parts of slice 4 are done; lifecycle/admission and later adapter slices remain.
+2. **Gate X (before D4):** finish xfx X3–X5, including existing milestone approvals, native qualification and the [future durable execution boundary](https://github.com/laputa-systems/xfx/blob/main/docs/roadmap.md#future-durable-execution-boundary-owner-direction-2026-12-25). XFX remains a standalone harness with a typed serializable turn-state/effect contract, tested without xd. X2 is closed; X3 is not yet authorized. Do not make xd a prerequisite for existing parity work.
+3. At each gate, survey the consumer's landed revisions and contracts again and freeze exact pins and the acceptance denominator. Until then xd is exercised by synthetic consumers only. Do not guess at those interfaces or start a parallel usr rewrite.
 4. xd owns generic tasks, storage transactions, signals, timers, scheduling and recovery. xfx owns model calls, context, permissions, tools, transcript and agent semantics; optional durable driver consumes xd. usr owns fleet admission, claims, leases, routing, worker supervision, sandboxing, organizational memory and coordinator policy. No xd imports of xfx or usr. stats is a telemetry consumer, not authority. No production changes outside xd without normal owner review, fleet claims and explicit authorization.
 
 ## Reference and substrate
 
 Primary semantic reference: [Pi Durable normative specification at b4e3aa90](https://github.com/earendil-works/pi/blob/b4e3aa901eaa274b69bb87f3300a1bf64e6a71b7/packages/durable/docs/spec.md), [source at the same revision](https://github.com/earendil-works/pi/tree/b4e3aa901eaa274b69bb87f3300a1bf64e6a71b7/packages/durable). Its atomic commit, task checkpoint, ownership, replay and wake semantics are the donor, not its agent-specific API or Chord UI. Build and run it only as a development oracle where applicable; do not import Pi code into deployed xd. Record provenance and verify license/notice obligations before importing any code or fixtures. No requirement for API, storage, wire or byte parity.
 
-Survey revisions (not future qualification pins):
+Survey revisions. The implementation and oracle pins in force are in `sources.lock.json` and `conformance/`:
 
 | Repository | Exact revision |
 | --- | --- |
@@ -42,11 +53,11 @@ Expose a typed library plus a small inspection/runner CLI, with a single local s
 
 ## Hillclimb milestones
 
-Freeze a per-milestone case ledger with stable IDs, exact source/fixture hashes, expected observable traces and reference disposition. Run pinned oracle and native candidate on identical inputs. Keep intentional semantic differences explicit and independently reviewed. Negative controls must reject broken candidates, altered corpus, fake pass, missing IDs and hidden oracle subprocesses. No live models or remote infrastructure needed for the inner loop. Owner approves each frozen closing set before starting; preserve prior native IDs and record skips as debt. No optimization before independent correctness.
+Freeze a per-milestone case ledger with stable IDs, exact source/fixture hashes, expected observable traces and reference disposition. Run pinned oracle and native candidate on identical inputs. Keep intentional semantic differences explicit and independently reviewed. Negative controls must reject broken candidates, altered corpus, fake pass, missing IDs and hidden oracle subprocesses. No live models or remote infrastructure needed for the inner loop. The owner's 2026-12-25 direction covers the D0–D3 closing sets; each is frozen in a commit before work on it starts, and the owner may overrule it. Preserve prior native IDs and record skips as debt. No optimization before independent correctness.
 
 | Gate | Deliverable | Required closure |
 | --- | --- | --- |
-| D0 | Survey and feasibility | After U/X: exact pins and source inventory, license decision, mapping of Pi task semantics to XSH, SQLite transaction/crash microprobe on native targets, actual post-port usr and xfx contract audit, frozen initial cases and baseline. Establish buildlib/xsht offline reproducibility, fixtures, score ledger and campaign controller. |
+| D0 | Survey and feasibility | Exact pins and source inventory, license decision, mapping of Pi task semantics to XSH, SQLite transaction/crash microprobe on native targets, frozen initial cases and baseline. The usr and xfx contract audits move to D5 and D4. Establish buildlib/xsht offline reproducibility, fixtures, score ledger and campaign controller. |
 | D1 | State transitions and storage | Pure typed reducer, task tree, transactions, single-writer ownership, immutable commits, restart; reference/fixture equivalence and fault-injected atomicity. No agents. |
 | D2 | Signals and scheduling | Early/duplicate/out-of-order events, persistent timers, join all/any, cancellation, bounded scheduler, no busy polling or model calls while parked. Simulated deterministic clock plus real reboot tests. |
 | D3 | External effects and recovery | Durable intent/result, keyed dedup, safe vs forbidden replay, unknown outcomes, retry budgets, fencing and reconciliation. Crash injection around each transition and external-effect boundary. Native qualification and independent review before any xfx integration. |
@@ -69,6 +80,6 @@ D1 storage and pure transition-model design may proceed in disjoint worktrees af
 
 ## Launch and stop conditions
 
-Do not launch an implementation worker yet. Record U/X completion evidence (merge/release identifiers, native receipts, actual stable contracts) in this roadmap, then request owner approval for D0. Never infer approval from the passage of time or the existence of this repository. During campaign, stop on authority/ownership conflict, unsupported substrate, contradictory reference, or two nonprogress attempts; retain minimal replay and coordinate producer correction. No changes to usr/xfx outside approved integration review. Scope, route, spend and rollout remain owner decisions.
+D0–D3 run under the 2026-12-25 direction. Before D4 and D5, record the matching gate's evidence (merge/release identifiers, native receipts, actual stable contracts) in this roadmap. Never infer approval for adoption from the passage of time or from a qualified runtime. During campaign, stop on authority/ownership conflict, unsupported substrate, contradictory reference, or two nonprogress attempts; retain minimal replay and coordinate producer correction. No changes to usr/xfx outside approved integration review. Scope, route, spend and rollout remain owner decisions.
 
 Completion means an independently qualified XSH-only durable runtime plus an accepted real fleet coordinator pilot with demonstrated recovery, not a collection of research notes or a Pi wrapper.
