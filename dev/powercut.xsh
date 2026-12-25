@@ -37,15 +37,20 @@ proc detach(disk: Disk, mount: Path) {
 
 type Toll = {cuts: Int, lost: Int}
 
-proc endure(dir: Path, wanted: List[Str], unsafe: Bool) -> Result[Toll, Error] {
+# One campaign on a fresh disk, cut at moments that depend on `seed`.
+proc endure(dir: Path, seed: Int, wanted: List[Str], unsafe: Bool) -> Result[Toll, Error] {
   let mount = dir / "mount"
-  let diary = dir / "diary"
+  let diary = dir / f"diary-{seed}"
   diary.write("")
-  let books = dir / "ledger.db"
+  let books = dir / f"ledger-{seed}.db"
   let xsh = process.which("xsh")?
   let script = dir / "tree/fixtures/owner.xsh"
-  var image = dir / "disk-0.img"
-  var luck = 7
+  var image = dir / f"disk-{seed}-0.img"
+  let file = fs.open_file(image, writable: true, create: true)?
+  file.resize(SECTORS * 512)
+  file.close()
+  run mkfs.ext4 -q $image
+  var luck = seed
   var cuts = 0
   var lost = 0
   var over = false
@@ -54,7 +59,7 @@ proc endure(dir: Path, wanted: List[Str], unsafe: Bool) -> Result[Toll, Error] {
     let store = mount / "s.xd"
     let before = drive.entries(diary.read_text()?).len()
     luck = (luck * 1103515245 + 12345) % 2147483648
-    let goal = before + 2 + luck / 65536 % 6
+    let goal = before + 1 + luck / 65536 % 4
     let owner = spawn run $xsh $script -- campaign $store $books $diary ?
     while !over and drive.entries(diary.read_text()?).len() < goal {
       let done = process.wait_timeout([owner], 1ms)?
@@ -70,10 +75,12 @@ proc endure(dir: Path, wanted: List[Str], unsafe: Bool) -> Result[Toll, Error] {
       detach(disk, mount)
       break
     }
+    # Land inside a transaction as often as between two.
+    time.sleep(luck / 1024 % 5 * 1ms)
     let known = drive.entries(diary.read_text()?)
     run dmsetup suspend --nolockfs $TARGET
     cuts += 1
-    let next = dir / f"disk-{cuts}.img"
+    let next = dir / f"disk-{seed}-{cuts}.img"
     image.copy(to: next)
     # The kill waits until the owner's blocked write returns, so the owner runs no further.
     process.kill(owner.pid, "KILL")
@@ -97,6 +104,7 @@ proc endure(dir: Path, wanted: List[Str], unsafe: Bool) -> Result[Toll, Error] {
     assert lost == 0, f"cut {cuts} lost commit {known[-1]}"
     assert cuts < 300, "the campaign does not end"
   }
+  image.remove()
   Ok(Toll(cuts:, lost:))
 }
 
@@ -122,13 +130,12 @@ if unsafe {
   code.write(text.replace("PRAGMA synchronous = FULL", with: "PRAGMA synchronous = OFF"))
 }
 
-let image = dir / "disk-0.img"
-let file = fs.open_file(image, writable: true, create: true)?
-file.resize(SECTORS * 512)
-file.close()
-run mkfs.ext4 -q $image
-let outcome = endure(dir, wanted, unsafe)?
 if unsafe {
-  assert outcome.lost > 0, "an unflushed store survived every cut, so this test proves nothing"
-  print f"unsafe store: loss noticed at cut {outcome.cuts}"
-} else { print f"{outcome.cuts} power cuts, no acknowledged commit lost, same result as without them" }
+  let toll = endure(dir, 1, wanted, true)?
+  assert toll.lost > 0, "an unflushed store survived every cut, so this test proves nothing"
+  print f"unsafe store: loss noticed at cut {toll.cuts}"
+} else {
+  let cuts = [endure(dir, seed, wanted, false)?.cuts for seed in range(1, 7)] |> sum()
+  assert cuts >= 30, f"only {cuts} cuts"
+  print f"{cuts} power cuts in 6 campaigns, no acknowledged commit lost, same results as without them"
+}
