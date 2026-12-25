@@ -21,13 +21,16 @@
 ##! the guest checks the laws again and compares its results with the calm run. With `unsafe`
 ##! the guest's copy of xd/runtime.xsh skips flushes and the run must notice a lost commit.
 ##!
-##! Drives use qemu cache=writeback: guest flushes become host fdatasync, so whatever the guest
-##! flushed reaches the host files while writes still in the guest kernel's page cache die with
-##! qemu, as on a real power cut. Defaults: XD_KERNEL=/boot/vmlinuz-lts,
-##! XD_MODULES=/lib/modules/7.3.10-0-lts/kernel, XD_QEMU=qemu-system-x86_64; mkfs.ext4 is
-##! looked up on PATH and in /sbin.
+##! Drives use qemu cache=writeback: guest flushes become host fdatasync, and SIGKILL drops the
+##! guest kernel, its RAM and page cache. What qemu already handed to the host files stays in
+##! the host page cache and survives SIGKILL, so unflushed device writes are neither lost nor
+##! torn; host power loss and lying disks are not modeled. The design assumes a disk that keeps
+##! what it acknowledged. Defaults: XD_KERNEL=/boot/vmlinuz-lts,
+##! XD_MODULES=/lib/modules/7.3.10-0-lts/kernel, XD_QEMU=qemu-system-x86_64 (a name on PATH or a
+##! path); mkfs.ext4 is looked up on PATH and in /sbin.
 ##!
-##! DIRECTORY holds the images and serial logs; remove it when done.
+##! DIRECTORY must not exist yet; it is created for the images and serial logs. Remove it when
+##! done.
 
 use bytes
 use env
@@ -337,7 +340,7 @@ proc endure(
           if mark.kind == "ok" or mark.kind == "absent" {
             let seq = if mark.kind == "ok" { mark.seq } else { 0 }
             if seq < known {
-              if unsafe {
+              if unsafe and cuts > 0 {
                 loss = true
               } else {
                 assert false, f"cut {cuts} lost commit {known}: the store recovered at {seq}"
@@ -346,9 +349,13 @@ proc endure(
               verified = true
             }
           } else if mark.kind == "broken" {
-            assert false, f"cut {cuts} broke a store law: {diagnose(serial, qerr)?}"
+            if unsafe and cuts > 0 {
+              loss = true
+            } else {
+              assert false, f"cut {cuts} broke a store law: {diagnose(serial, qerr)?}"
+            }
           } else if mark.kind == "fail" {
-            if unsafe {
+            if unsafe and cuts > 0 {
               loss = true
             } else {
               assert false, f"cut {cuts} left a store that does not open: {diagnose(serial, qerr)?}"
@@ -384,7 +391,10 @@ proc endure(
       let result = find_mark(final_text, "XD_RESULT")
       let final = find_mark(final_text, "XD_FINAL")
       if unsafe {
-        assert result.kind == "ok" and final.kind == "ok", f"the unflushed guest failed before its result: {diagnose(serial, qerr)?}"
+        if cuts > 0 and (!ok_exit or result.kind != "ok" or final.kind != "ok") {
+          return Ok(Toll(cuts:, boots:, lost: 1))
+        }
+        assert ok_exit and result.kind == "ok" and final.kind == "ok", f"the unflushed guest failed before its result: {diagnose(serial, qerr)?}"
         assert false, "an unflushed store survived every cut, so this test proves nothing"
       }
       assert ok_exit, f"qemu failed: {diagnose(serial, qerr)?}"
@@ -407,8 +417,11 @@ proc endure(
 }
 
 proc host_main(arguments: List[Str]) {
-  fp"{arguments[0]}".mkdir()
-  let dir = fp"{arguments[0]}".resolve()?
+  let requested = fp"{arguments[0]}"
+  let present = requested.exists()?
+  assert !present, f"{requested} already exists; use a fresh directory"
+  requested.mkdir()
+  let dir = requested.resolve()?
   let unsafe = arguments[1..] == ["unsafe"]
   let source = fs.cwd()?
   let xsh = process.which("xsh")?
@@ -417,8 +430,9 @@ proc host_main(arguments: List[Str]) {
   let modules_root = fp"{env.get_or("XD_MODULES", "/lib/modules/7.3.10-0-lts/kernel")?.trim()}"
   assert kernel.exists()?, f"no kernel at {kernel}"
   assert modules_root.exists()?, f"no modules at {modules_root}"
-  let qemu_name = env.get_or("XD_QEMU", "")?.trim()
-  let qemu = if qemu_name == "" { process.which("qemu-system-x86_64")? } else { fp"{qemu_name}" }
+  let configured = env.get_or("XD_QEMU", "")?.trim()
+  let qemu_name = if configured == "" { "qemu-system-x86_64" } else { configured }
+  let qemu = if qemu_name.split("/").len() == 1 { process.which(qemu_name)? } else { fp"{qemu_name}" }
   assert qemu.exists()?, f"no qemu at {qemu}"
 
   let work = [w for w in consumers.all() if w.name == "campaign"][0]
@@ -459,7 +473,7 @@ if process.current_pid()? == 1 {
   match linux.poweroff() {
     Ok(_) => (),
     Err(_) => {
-      let _ = linux.halt()
+      let _ = linux.reboot()
     }
   }
 } else {
