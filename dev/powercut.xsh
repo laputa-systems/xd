@@ -43,7 +43,7 @@ proc endure(dir: Path, wanted: List[Str], unsafe: Bool) -> Result[Toll, Error] {
   diary.write("")
   let books = dir / "ledger.db"
   let xsh = process.which("xsh")?
-  let script = p"fixtures/owner.xsh"
+  let script = dir / "tree/fixtures/owner.xsh"
   var image = dir / "disk-0.img"
   var luck = 7
   var cuts = 0
@@ -114,6 +114,7 @@ let source = fs.cwd()?
 let tree = dir / "tree"
 let _ = fs.copy_tree(source / "xd", tree / "xd")?
 let _ = fs.copy_tree(source / "fixtures", tree / "fixtures")?
+(source / "xsht-config.ini").copy(to: tree / "xsht-config.ini")
 if unsafe {
   let code = tree / "xd/runtime.xsh"
   let text = code.read_text()?
@@ -126,8 +127,7 @@ let file = fs.open_file(image, writable: true, create: true)?
 file.resize(SECTORS * 512)
 file.close()
 run mkfs.ext4 -q $image
-# An owner finds its modules from the directory it runs in.
-let outcome = cd (tree) { endure(dir, wanted, unsafe)? }?
+let outcome = endure(dir, wanted, unsafe)?
 if unsafe {
   assert outcome.lost > 0, "an unflushed store survived every cut, so this test proves nothing"
   print f"unsafe store: loss noticed at cut {outcome.cuts}"
