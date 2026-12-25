@@ -310,3 +310,78 @@ test f_cancelling_after_a_crash_in_a_reconciliation_ends { |ctx|
   let _ = settle(next, lab.probe(next, 100)?, .Applied(1), 100)?
   assert lab.stopping(next, 100)?.wake == model.Settled(.Applied(1))
 }
+
+# A store whose backup was taken while task `a` was ready, and the restored copy after the original went on.
+type Split = {origin: runtime.Owner, copy: runtime.Owner}
+
+proc split(ctx: TestContext) -> Result[Split, Error] {
+  let dir = test.temp_dir(ctx)?
+  let origin = runtime.open(dir / "s.xd", [lab.KIND])?
+  let _ = runtime.submit(origin.db, lab.task("a"), 0)?
+  runtime.backup(origin.db, dir / "b.xd")
+  Ok(Split(origin:, copy: runtime.open(dir / "b.xd", [lab.KIND])?))
+}
+
+test f_a_restored_store_asks_before_it_repeats { |ctx|
+  let {origin, copy} = split(ctx)?
+  let request = drive.request("charge", {cents: 5}, .Once)
+  let _ = lab.go(origin, .Perform(1, request), 0)?
+  let done = lab.perform(origin, 0)?
+  let _ = lab.go(copy, .Perform(1, request), 0)?
+  let probe = lab.probe(copy, 0)?
+  assert probe.key == done.key and probe.attempt == 0
+  let _ = settle(copy, probe, .NotApplied("no record"), 0)?
+  let own = lab.perform(copy, 0)?
+  assert own.attempt == 1 and own.key == done.key
+  let _ = settle(copy, own, .Applied(1), 0)?
+}
+
+test f_a_restored_store_repeats_what_may_be_repeated { |ctx|
+  let {copy, ..} = split(ctx)?
+  let _ = lab.go(copy, .Perform(1, drive.request("put", 1, .Keyed)), 0)?
+  let _ = settle(copy, lab.perform(copy, 0)?, .Applied(1), 0)?
+  let _ = lab.go(copy, .Perform(2, drive.request("put", 2, .Keyed)), 0)?
+  let _ = runtime.cancel(copy.db, "a", "stop")?
+  let _ = settle(copy, lab.probe(copy, 0)?, .Applied("before the restore"), 0)?
+  assert lab.stopping(copy, 0)?.wake == model.Settled(.Applied("before the restore"))
+}
+
+test f_a_key_never_stands_for_two_requests { |ctx|
+  let {origin, copy} = split(ctx)?
+  let _ = lab.go(origin, .Perform(1, drive.request("put", 1, .Keyed)), 0)?
+  let _ = lab.go(copy, .Perform(1, drive.request("put", 2, .Keyed)), 0)?
+  let one = lab.perform(origin, 0)?
+  let two = lab.perform(copy, 0)?
+  assert one.number == two.number and one.key != two.key
+  assert two.fence > one.fence + 1000, "a service cannot tell the restored owner from the lost one"
+}
+
+test f_an_effect_that_waits_in_a_backup_is_in_doubt { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let origin = runtime.open(dir / "s.xd", [lab.KIND])?
+  let _ = runtime.submit(origin.db, lab.task("a"), 0)?
+  let _ = lab.go(origin, .Perform(1, drive.request("op", null, .Once)), 0)?
+  runtime.backup(origin.db, dir / "b.xd")
+  let copy = runtime.open(dir / "b.xd", [lab.KIND])?
+  invariants.hold(copy.db)
+  let _ = settle(copy, lab.probe(copy, 0)?, .Applied(1), 0)?
+  runtime.close(copy)
+  let again = runtime.open(dir / "b.xd", [lab.KIND])?
+  assert again.generation == copy.generation + 1
+  assert lab.perform(origin, 0)?.attempt == 1, "the backup changed the original"
+}
+
+test f_a_cancellation_in_an_unopened_backup_assumes_nothing { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let origin = runtime.open(dir / "s.xd", [lab.KIND])?
+  let _ = runtime.submit(origin.db, lab.task("a"), 0)?
+  let _ = lab.go(origin, .Perform(1, drive.request("op", null, .Once)), 0)?
+  runtime.backup(origin.db, dir / "b.xd")
+  let visitor = runtime.connect(dir / "b.xd")?
+  assert runtime.cancel(visitor, "a", "stop")? == .Marked
+  visitor.close()
+  let copy = runtime.open(dir / "b.xd", [lab.KIND])?
+  invariants.hold(copy.db)
+  let _ = settle(copy, lab.probe(copy, 0)?, .Applied(1), 0)?
+  assert lab.stopping(copy, 0)?.wake == model.Settled(.Applied(1))
+}

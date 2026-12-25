@@ -8,10 +8,13 @@
 ##! `submit`, `signal`, `cancel` and `resolve` need no ownership. Another process calls them through
 ##! `xd.gate`, which also wakes the owner. Every operation takes the wall clock as `now`, in milliseconds.
 
+use bytes
 use fs
+use hash
 use json
 use random
 use sqlite
+use time
 use xd.model
 
 ## Marks a file as an xd store in `PRAGMA application_id`.
@@ -71,6 +74,10 @@ export const SCHEMA = [
     ) STRICT, WITHOUT ROWID""",
     "CREATE INDEX effect_unknown ON effect (task, number) WHERE state = 'unknown'",
   ],
+  [
+    "ALTER TABLE store ADD COLUMN restored INTEGER NOT NULL DEFAULT 0 CHECK (restored IN (0, 1, 2))",
+    "ALTER TABLE effect ADD COLUMN digest TEXT",
+  ],
 ]
 
 ## Where an effect stands. `InDoubt` will be retried or reconciled, `Unknown` waits for `resolve`, and
@@ -127,14 +134,16 @@ export type Row = {
 }
 
 ## A stored effect. An open effect has a `ticket` from the start of a turn until its answer
-## or the next owner. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
+## or the next owner. `digest` belongs to its key and is null in effects older than the second schema. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
 export type EffectRow = {
   task: Str, number: Int, operation: Str, payload: Str, policy: model.Policy, attempts: Int, delay: Int,
   state: EffectState, attempt: Int, probes: Int, ticket: Int, cleanup: Int, result: Str?, note: Str?,
+  digest: Str?,
 }
 
 type Cell = Union[Int, Float, Str, Bytes, Bool]?
-type StoreRow = {identity: Str, generation: Int, clean: Int, seq: Int, suspect: Int, live: Int}
+# `restored` is 1 in a backup that nobody has opened and 2 in a store that began as one.
+type StoreRow = {identity: Str, generation: Int, clean: Int, seq: Int, suspect: Int, live: Int, restored: Int}
 type SignalRow = {key: Str, state: model.SignalState, value: Str?}
 type KeyRow = {key: Str, state: model.SignalState}
 type ChildRow = {name: Str, phase: model.Phase, verdict: model.Verdict?}
@@ -142,6 +151,8 @@ type EffectName = {task: Str, number: Int}
 type Candidate = {id: Str, turn: Int}
 
 const LIVE_BELOW = "id > ?1 || '/' AND id < ?1 || '0' AND phase <> 'done'"
+
+const RESTORED = "the store was restored and may have done this before"
 
 const RUNNABLE = "JOIN temp.kind AS k ON k.name = task.kind AND task.version BETWEEN k.oldest AND k.current"
 
@@ -325,7 +336,7 @@ proc prepare(db: SqliteDb, create: Bool) -> Result[Unit, Error] {
     sqlite.migrate(db, SCHEMA)
     if application != APPLICATION {
       let _ = db.execute(f"PRAGMA application_id = {APPLICATION}")?
-      let _ = change(db, "INSERT INTO store VALUES (1, ?, 0, 1, 0, 0, 0)", [random.secure_bytes(16)?.hex()])?
+      let _ = change(db, "INSERT INTO store VALUES (1, ?, 0, 1, 0, 0, 0, 0)", [random.secure_bytes(16)?.hex()])?
     }
     db.commit()
   } else {
@@ -369,18 +380,24 @@ proc take(db: SqliteDb, kinds: List[Kind]) -> Result[StoreRow, Error] {
   }
   db.begin(mode: .Immediate)
   defer undo(db)
-  let before = sqlite.rows(db, "SELECT identity, generation, clean, seq, suspect, live FROM store")?.require(List[StoreRow])?[0]
+  let before = sqlite.rows(db, "SELECT identity, generation, clean, seq, suspect, live, restored FROM store")?.require(List[StoreRow])?[0]
   if before.clean == 0 {
     let damage = db.query("PRAGMA quick_check(1)")?.rows[0][0].require(Str)?
     return Err(model.XdError.Corrupt(damage)) when damage != "ok"
   }
-  let after = sqlite.rows(db, """UPDATE store SET generation = generation + 1, clean = 0, seq = seq + 1,
-    suspect = CASE clean WHEN 1 THEN 0 ELSE seq END RETURNING identity, generation, clean, seq, suspect, live""")?.require(List[StoreRow])?[0]
+  let after = sqlite.rows(db, """UPDATE store SET clean = 0, seq = seq + 1,
+    generation = CASE restored WHEN 1 THEN max(generation + 1, ?) ELSE generation + 1 END,
+    restored = CASE restored WHEN 0 THEN 0 ELSE 2 END,
+    suspect = CASE clean WHEN 1 THEN 0 ELSE seq END
+    RETURNING identity, generation, clean, seq, suspect, live, restored""", [time.now()])?.require(List[StoreRow])?[0]
   let _ = change(db, """UPDATE task SET due = 0 WHERE phase = 'performing' AND EXISTS (
     SELECT 1 FROM effect WHERE effect.task = task.id AND number = effects AND state IN ('started', 'doubt') AND ticket > 0)""", [])?
   let _ = change(db, """UPDATE effect SET state = 'doubt', ticket = 0,
     note = CASE state WHEN 'started' THEN 'the owner stopped during the attempt' ELSE note END
     WHERE state IN ('started', 'doubt') AND ticket > 0""", [])?
+  if before.restored == 1 {
+    let _ = change(db, "UPDATE effect SET state = 'doubt', note = ? WHERE state = 'pending'", [RESTORED])?
+  }
   db.commit()
   Ok(after)
 }
@@ -397,24 +414,32 @@ export proc close(owner: Owner) -> Result[Unit, Error] {
 export proc ephemeral(kinds: List[Kind]) -> Result[Owner, Error] {
   let db = sqlite.memory()?
   sqlite.migrate(db, SCHEMA)
-  let _ = change(db, "INSERT INTO store VALUES (1, ?, 0, 1, 0, 0, 0)", [random.secure_bytes(16)?.hex()])?
+  let _ = change(db, "INSERT INTO store VALUES (1, ?, 0, 1, 0, 0, 0, 0)", [random.secure_bytes(16)?.hex()])?
   let store = take(db, kinds)?
   Ok(Owner(db:, lock: null, generation: store.generation, identity: store.identity))
 }
 
-## Copy a store, live or not, into a new private file.
+## Copy a store, live or not, into a new private file. Whoever opens the copy restores it: effects that the
+## original may have done since are in doubt there, and its fence is above those of the original.
 export proc backup(db: SqliteDb, target: Path) -> Result[Unit, Error] {
   return Err(model.XdError.Invalid(f"{target} exists")) when target.exists()
   let partial = fp"{target}.partial"
   return Err(model.XdError.Invalid(f"{partial} exists")) when partial.exists()
   partial.write("", mode: 0o600)
-  if let Err(failure) = change(db, "VACUUM INTO ?", [partial.display()]) {
+  if let Err(failure) = copy(db, partial) {
     partial.remove()
     return Err(failure)
   }
   fs.fsync(partial)
   partial.rename(to: target)
   fs.fsync(target.parent())
+}
+
+proc copy(db: SqliteDb, target: Path) {
+  let _ = change(db, "VACUUM INTO ?", [target.display()])?
+  let made = sqlite.open(target, mode: .ReadWrite)?
+  let _ = change(made, "UPDATE store SET restored = 1", [])?
+  made.close()
 }
 
 pure revoked(row: Row, effect: EffectRow) -> Bool { row.cancelled == 1 and effect.cleanup == 0 }
@@ -426,11 +451,12 @@ pure reason(cause: model.Cause, names: List[Str] = []) -> Result[Str, Error] {
 }
 
 # Mark the live tasks below `id`, and `id` itself when `whole`, as cancelled. An effect that has not
-# started never will; one in doubt is reconciled before its task hears of the cancellation.
+# started never will, except in a backup that nobody has opened: the original may have started it. One in doubt is reconciled before its task hears of the cancellation.
 proc cancel_tree(db: SqliteDb, id: Str, whole: Bool, why: Str, seq: Int) {
   let scope = if whole { f"(id = ?1 AND phase <> 'done' OR {LIVE_BELOW})" } else { f"({LIVE_BELOW})" }
   let mine = f"SELECT id FROM task WHERE {scope} AND cancelled = 0 AND phase = 'performing'"
-  let _ = change(db, f"UPDATE effect SET state = 'dropped', note = 'cancelled' WHERE state = 'pending' AND task IN ({mine})", [id])?
+  let _ = change(db, f"""UPDATE effect SET state = CASE restored WHEN 1 THEN 'doubt' ELSE 'dropped' END, note = 'cancelled'
+    FROM store WHERE state = 'pending' AND task IN ({mine})""", [id])?
   let _ = change(db, f"UPDATE effect SET state = 'doubt', probes = 0 WHERE state = 'unknown' AND task IN ({mine})", [id])?
   let current_state = "(SELECT state FROM effect WHERE effect.task = task.id AND number = task.effects)"
   let ticket = "(SELECT ticket FROM effect WHERE effect.task = task.id AND number = task.effects)"
@@ -735,8 +761,10 @@ proc start(owner: Owner, task: Str, now: Int) -> Result[Turn?, Error] {
   }, [seq, task, effect.number])?.require(List[EffectRow])?[0]
   let _ = change(db, "UPDATE task SET due = NULL, turn = ? WHERE id = ?", [seq, task])?
   db.commit()
+  let digest = updated.digest
+  let suffix = if digest == null { "" } else { f".{digest}" }
   let shown = Effect(
-    task:, number: updated.number, key: f"{owner.identity}/{task}#{updated.number}", operation: updated.operation,
+    task:, number: updated.number, key: f"{owner.identity}/{task}#{updated.number}{suffix}", operation: updated.operation,
     payload: json.decode(updated.payload)?, attempt: updated.attempt, probe: updated.probes, fence: owner.generation,
     ticket: updated.ticket, note: updated.note,
   )
@@ -816,8 +844,11 @@ proc apply(db: SqliteDb, row: Row, planned: model.Next, added: List[model.Child]
   if used != null { let _ = change(db, "UPDATE signal SET state = 'consumed' WHERE task = ? AND key = ?", [row.id, used])? }
   let request = planned.request
   if request != null {
-    let _ = change(db, "INSERT INTO effect (task, number, operation, payload, policy, attempts, delay, cleanup, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
-      [row.id, row.effects + 1, request.operation, model.encode(request.payload)?, f"{request.policy}", request.attempts, request.delay, row.cancelled])?
+    let payload = model.encode(request.payload)?
+    let digest = hash.sha256(bytes.from_text(f"{request.operation}\n{payload}")).hex()
+    let _ = change(db, """INSERT INTO effect (task, number, operation, payload, policy, attempts, delay, cleanup, digest, state, note)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE restored WHEN 0 THEN 'pending' ELSE 'doubt' END, CASE restored WHEN 0 THEN NULL ELSE ? END FROM store""",
+      [row.id, row.effects + 1, request.operation, payload, f"{request.policy}", request.attempts, request.delay, row.cancelled, digest, RESTORED])?
   }
   let _ = change(db, """UPDATE task SET phase = ?, checkpoint = ?, parked = ?, wake = ?, due = ?, turn = ?,
     version = (SELECT current FROM temp.kind WHERE name = task.kind), effects = effects + ?, restarts = 0,

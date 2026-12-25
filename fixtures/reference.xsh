@@ -15,7 +15,7 @@ export type Node = {
 }
 
 ## Every task, and the signals of live ones as `task key` to retained, consumed or lapsed.
-export type World = {nodes: Map[Node], signals: Map[Str]}
+export type World = {nodes: Map[Node], signals: Map[Str], restored: Bool}
 
 ## An answer to a signal and the world after it.
 export type Told = {answer: Str, world: World}
@@ -36,7 +36,7 @@ pure fresh(id: Str, owner: Str?) -> Node {
 }
 
 ## Nothing admitted yet.
-export pure empty() -> World { World(nodes: {}, signals: {}) }
+export pure empty() -> World { World(nodes: {}, signals: {}, restored: false) }
 
 pure kids(world: World, id: Str) -> List[Node] { [node for {value: node} in world.nodes if node.owner == id] }
 
@@ -45,7 +45,7 @@ pure open_kids(world: World, id: Str) -> Bool { kids(world, id) |> any .phase !=
 pure put(world: World, node: Node) -> World {
   var nodes = world.nodes
   nodes[node.id] = node
-  World(nodes:, signals: world.signals)
+  {...world, nodes: nodes}
 }
 
 pure awake(node: Node, cause: Str) -> Node { {...node, phase: "ready", cause: cause, due: null, keys: [], names: []} }
@@ -94,7 +94,7 @@ pure settled(world: World) -> World {
       } else if node.phase == "closing" and !open_kids(now, id) {
         if node.verdict != null {
           now = put(now, {...node, phase: "done", cause: null})
-          now = World(nodes: now.nodes, signals: {[k]: v for {key: k, value: v} in now.signals if !k.starts_with(id + " ")})
+          now = {...now, signals: {[k]: v for {key: k, value: v} in now.signals if !k.starts_with(id + " ")}}
         } else {
           now = put(now, {...node, phase: "ready", cause: node.cause ?? "cancel-asked"})
         }
@@ -143,7 +143,7 @@ export pure step(world: World, id: Str, wanted: Try, now: Int) -> World {
         if f"{id} {key}" in world.signals {
           var signals = world.signals
           signals[f"{id} {key}"] = "consumed"
-          return put(World(nodes: world.nodes, signals:), {...awake(node, "signal"), state: state})
+          return put({...world, signals: signals}, {...awake(node, "signal"), state: state})
         }
       }
       put(world, {...node, phase: "sleeping", state: state, due: due, keys: keys, cause: null})
@@ -157,7 +157,7 @@ export pure step(world: World, id: Str, wanted: Try, now: Int) -> World {
       settled(put(world, {...node, phase: "joining", state: state, names: names, gather: text, cause: null}))
     }
     Act(state, policy, attempts) => {
-      let deed = Deed(policy:, attempts:, delay: 10, attempt: 0, probes: 0, state: "pending", out: false, cleanup: node.cancelled)
+      let deed = Deed(policy:, attempts:, delay: 10, attempt: 0, probes: 0, state: if world.restored { "doubt" } else { "pending" }, out: false, cleanup: node.cancelled)
       put(world, {...node, phase: "performing", state: state, due: now, deed: deed, cause: null})
     }
     End(verdict) => {
@@ -184,7 +184,7 @@ export pure tell(world: World, id: Str, key: Str, now: Int) -> Told {
   if awaited and due != null and due <= now { return {answer: "closed", world: lapse(world, id)} }
   var signals = world.signals
   signals[slot] = if awaited { "consumed" } else { "retained" }
-  let kept = World(nodes: world.nodes, signals:)
+  let kept = {...world, signals: signals}
   {answer: "delivered", world: if awaited { put(kept, awake(node, "signal")) } else { kept }}
 }
 
@@ -192,7 +192,7 @@ pure lapse(world: World, id: Str) -> World {
   let node = world.nodes[id]
   var signals = world.signals
   for key in node.keys { signals[f"{id} {key}"] = "lapsed" }
-  put(World(nodes: world.nodes, signals:), awake(node, if node.keys.is_empty() { "time" } else { "deadline" }))
+  put({...world, signals: signals}, awake(node, if node.keys.is_empty() { "time" } else { "deadline" }))
 }
 
 ## Wake every sleeper whose time has come.
@@ -237,7 +237,7 @@ export pure deadline(world: World) -> Int? {
   first
 }
 
-pure waited(delay: Int, attempt: Int) -> Int { delay * ([2 for _ in range(attempt - 1)] |> fold(1) { |acc, x| acc * x }) }
+pure waited(delay: Int, attempt: Int) -> Int { if attempt < 1 { 0 } else { delay * ([2 for _ in range(attempt - 1)] |> fold(1) { |acc, x| acc * x }) } }
 
 ## An effect turn was handed out.
 export pure begun(world: World, id: Str, now: Int) -> World {
@@ -284,6 +284,16 @@ export pure reopened(world: World) -> World {
     if node.phase == "performing" and deed != null and deed.out {
       next = put(next, {...node, due: 0, deed: {...deed, state: "doubt", out: false}})
     }
+  }
+  next
+}
+
+## A backup was opened in place of the store it was made from.
+export pure restored(world: World) -> World {
+  var next: World = {...reopened(world), restored: true}
+  for {value: node} in next.nodes {
+    let deed = node.deed
+    if deed != null and deed.state == "pending" { next = put(next, {...node, deed: {...deed, state: "doubt"}}) }
   }
   next
 }
