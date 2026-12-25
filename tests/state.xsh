@@ -392,3 +392,22 @@ test s_a_backup_spares_the_files_of_others { |ctx|
   assert lab.refusal(try { runtime.backup(owner.db, dir / "copy.xd")? }) == "invalid"
   assert (other / "file").read_text()? == "mine" and !(dir / "copy.xd").exists()?
 }
+
+test s_a_store_of_an_older_schema_is_migrated { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  path.write("", mode: 0o600)
+  let old = sqlite.open(path, mode: .ReadWrite)?
+  sqlite.migrate(old, runtime.SCHEMA[..1])
+  let _ = old.execute(f"PRAGMA application_id = {runtime.APPLICATION}")?
+  let _ = old.execute("INSERT INTO store VALUES (1, 'id', 7, 1, 3, 0, 1)")?
+  let _ = old.execute("""INSERT INTO task (id, name, kind, version, input, phase, wake, turn, admitted_at)
+    VALUES ('a', 'a', 't', 1, '5', 'ready', '{"cause":"began","names":[]}', 3, 0)""")?
+  old.close()
+  assert lab.refusal(try { runtime.connect(path)? }) == "invalid", "a visitor migrated the store"
+  let owner = runtime.open(path, [lab.KIND])?
+  assert owner.identity == "id" and owner.generation == 8
+  assert owner.db.query("PRAGMA user_version")?.rows[0][0] == runtime.SCHEMA.len()
+  assert lab.turn(owner, 0)?.input == 5
+  let _ = lab.go(owner, .Perform(1, drive.request("op", null, .Once)), 0)?
+  assert lab.perform(owner, 0)?.attempt == 1
+}

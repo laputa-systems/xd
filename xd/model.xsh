@@ -230,8 +230,10 @@ export pure transition(facts: Facts, step: Step) -> Result[Next, Error] {
   }
 }
 
-## Delay before attempt `attempt + 1`: the first delay doubled for each earlier attempt, one hour at most.
+## Delay before attempt `attempt + 1`: the first delay doubled for each earlier attempt, one hour at most. The
+## first attempt does not wait.
 export pure retry_delay(delay: Int, attempt: Int) -> Int {
+  return 0 when attempt < 1
   var wanted = delay
   for _ in range(attempt - 1) {
     return 3600000 when wanted >= 3600000

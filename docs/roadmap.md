@@ -22,12 +22,11 @@ xd work takes no resources from Tier 1 projects, does not touch the usr migratio
 
 ## State on 2026-12-25
 
-D0 to D3 are implemented and reviewed. Evidence is in [#1](https://github.com/laputa-systems/xd/pull/1). Open work that needs no gate:
+D0 to D3 are implemented and reviewed. Evidence is in [#1](https://github.com/laputa-systems/xd/pull/1) and [#2](https://github.com/laputa-systems/xd/pull/2), which defines what restoring a backup does. Open work that needs no gate:
 
 - Restart a real machine under load. The power cuts in CI stop a block device; no test restarts a kernel.
 - Cut the power on macOS. Only its flush settings are checked.
 - Prove `transition` in Lean if its rules grow. Today the exhaustive exploration covers every state that six events of a small alphabet can reach.
-- Decide what a restored backup should do about effects that came after it. Today it keeps the store's identity and repeats them under the same keys.
 - Drop `text_cell`, `int_cell` and the block forms that lint would rewrite once the XSH pin has [XSH-690, XSH-691 and XSH-692](https://github.com/laputa-systems/xsh/blob/master/TODO.md).
 
 ## Reference and substrate

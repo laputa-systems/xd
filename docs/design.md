@@ -83,8 +83,8 @@ The last attempt is reconciled whatever the policy. One reconciliation runs at a
 that ends in doubt, or five whose owner died, leave the effect `unknown`: the task waits, `unresolved` lists it, and `resolve` records what a person or a program found out.
 Time never decides it.
 
-`effect.key` is the store's random identity, the task and the effect's number. It is the same for every attempt and
-never used twice, except after a restore. `effect.fence` grows with every owner; a service that keeps the highest one it saw can refuse a stale owner.
+`effect.key` is the store's random identity, the task, the effect's number and a digest of its operation and payload. It is the same for every attempt and
+never stands for another request. `effect.fence` grows with every owner; a service that keeps the highest one it saw can refuse a stale owner.
 
 Cancelling revokes an effect that has not started, waits for one in flight, and reconciles one in doubt. If the doubt
 stays, the cancelled task is told so instead of waiting.
@@ -106,9 +106,14 @@ turns before it settles the first. Ready tasks and due effects are handed out in
 SQLite with a write-ahead log, `synchronous = FULL`, and full device flushes on macOS. A call that returned is on the
 disk, given a local filesystem and a disk that keeps what it acknowledged. Network filesystems are not supported.
 
-**Restoring a backup** turns a store back to an earlier time and keeps its identity. It asks again for every effect that
-came after the backup, under the same keys, and a key can then stand for another operation. Before a restored store runs,
-compare it with what the outside world has recorded.
+**Backups.** `backup` marks its copy, and opening the copy restores it. The original may have gone on after the backup, so a
+restored store trusts nothing about effects that it does not know to have ended. Each of them, and each new one, begins in
+doubt: `Keyed` and `Repeatable` effects run, a `Once` effect is reconciled first, and cancelling reconciles instead of
+assuming that nothing happened. The store keeps its identity, so a service recognises a request it has already seen. Its
+fence jumps to the wall clock in milliseconds, above every owner of the original. This lasts as long as the store does.
+
+Signals, tasks and cancellations that arrived after the backup are gone; send them again. Never run the original beside
+the copy. A copy made by other means, such as `cp` or a disk snapshot, has no mark and gets none of this: use `backup`.
 
 xd runs on Linux (x86-64 and arm64) and macOS (arm64), where the pinned XSH has releases. It handles no signals: a stop by
 SIGTERM is a crash, and a crash loses nothing that was acknowledged.
