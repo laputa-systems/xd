@@ -1,0 +1,346 @@
+##! Admission, transitions, ownership and the store file.
+
+use fixtures.drive
+use fixtures.invariants
+use fixtures.lab
+use fs
+use sqlite
+use xd.model
+use xd.runtime
+
+proc dump(db: SqliteDb) -> Result[List[Str]] {
+  Ok([row[0].require(Str)? for row in db.query("SELECT id || phase || revision || turn || coalesce(checkpoint, '') FROM task ORDER BY id")?.rows])
+}
+
+test s_admission_is_once { |ctx|
+  let owner = lab.one()?
+  assert runtime.submit(owner.db, lab.task("a"), 5)? == .Duplicate
+  assert runtime.submit(owner.db, drive.child("a", "t", 1), 5)? == .Conflict
+  assert runtime.submit(owner.db, drive.child("a", "u", null), 5)? == .Conflict
+  let _ = lab.go(owner, .Finish(model.Outcome(verdict: .Completed, value: 1)), 6)?
+  assert runtime.submit(owner.db, lab.task("a"), 7)? == .Duplicate, "an ended identity is not reused"
+  assert runtime.list(owner.db, finished: true)?.len() == 1
+  invariants.hold(owner.db)
+}
+
+test s_names_and_sizes_are_bounded { |ctx|
+  let owner = lab.one()?
+  let long = lab.text(65)
+  for name in ["", "a/b", "..", "-a", "a b", "a\n", "é", long] {
+    assert lab.refusal(try { runtime.submit(owner.db, lab.task(name), 0)? }) == "invalid", f"accepted name {name}"
+    assert lab.refusal(try { runtime.signal(owner.db, "a", name, 1, 0)? }) == "invalid", f"accepted key {name}"
+  }
+  let big = lab.text(model.VALUE_BYTES)
+  assert lab.refusal(try { runtime.submit(owner.db, drive.child("b", "t", big), 0)? }) == "invalid"
+  assert lab.refusal(try { runtime.signal(owner.db, "a", "k", big, 0)? }) == "invalid"
+  assert runtime.list(owner.db)?.len() == 1
+  let view = lab.turn(owner, 0)?
+  assert runtime.commit(owner, view, drive.just(.Advance(big)), 0)? is .Broke(_, _)
+  assert lab.row(owner, "a")?.verdict == .Faulted
+}
+
+test s_a_refused_step_changes_nothing_but_its_task { |ctx|
+  let owner = lab.one()?
+  let view = lab.turn(owner, 0)?
+  let step = model.Step(children: [lab.task("x"), lab.task("x")], move: .Advance(1))
+  assert runtime.commit(owner, view, step, 0)? is .Broke(_, _)
+  assert [r.id for r in runtime.list(owner.db, finished: true)?] == ["a"]
+  let row = lab.row(owner, "a")?
+  assert row.phase == .Done and row.verdict == .Faulted
+  invariants.hold(owner.db)
+}
+
+test s_a_step_with_no_progress_faults { |ctx|
+  let owner = lab.one()?
+  let _ = lab.go(owner, .Advance(1), 0)?
+  assert runtime.commit(owner, lab.turn(owner, 0)?, drive.just(.Advance(1)), 0)? is .Broke(_, _)
+}
+
+test s_trees_have_a_floor_and_a_width { |ctx|
+  let owner = lab.one()?
+  var id = "a"
+  for _ in range(model.DEPTH - 1) {
+    let _ = lab.go(owner, .Join(1, ["a"], .AllOf), 0, children: [lab.task("a")])?
+    id = f"{id}/a"
+  }
+  let view = lab.turn(owner, 0)?
+  assert view.id == id
+  assert runtime.commit(owner, view, model.Step(children: [lab.task("a")], move: .Advance(1)), 0)? is .Broke(_, _)
+  let wide = lab.one()?
+  let many = [lab.task(f"c{n}") for n in range(model.CHILDREN + 1)]
+  assert runtime.commit(wide, lab.turn(wide, 0)?, model.Step(children: many, move: .Advance(1)), 0)? is .Broke(_, _)
+  assert runtime.list(wide.db)?.is_empty()
+}
+
+test s_a_stale_view_cannot_commit { |ctx|
+  let owner = lab.one()?
+  let old = lab.go(owner, .Advance(1), 0)?
+  assert lab.refusal(try { runtime.commit(owner, old, drive.just(.Advance(2)), 0)? }) == "stale"
+  let view = lab.turn(owner, 0)?
+  assert runtime.cancel(owner.db, "a", "stop")? == .Marked
+  assert lab.refusal(try { runtime.commit(owner, view, drive.just(.Advance(2)), 0)? }) == "stale"
+  let stopping = lab.stopping(owner, 0)?
+  assert stopping.checkpoint == 1 and stopping.cancel_reason == "stop"
+}
+
+test s_an_uncommitted_turn_comes_back_unchanged { |ctx|
+  let owner = lab.one()?
+  assert lab.turn(owner, 0)? == lab.turn(owner, 9)?
+}
+
+test s_ready_tasks_take_turns { |ctx|
+  let owner = lab.one()?
+  for name in ["b", "c"] { let _ = runtime.submit(owner.db, lab.task(name), 0)? }
+  var order = [lab.go(owner, .Advance(n), 0)?.id for n in range(9)]
+  assert order == ["a", "b", "c", "a", "b", "c", "a", "b", "c"]
+}
+
+test s_one_owner_at_a_time { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  assert lab.refusal(try { runtime.open(path, [lab.KIND])? }) == "held"
+  runtime.close(owner)
+  runtime.close(runtime.open(path, [lab.KIND])?)
+}
+
+test s_a_replaced_owner_is_fenced { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let old = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(old.db, lab.task("a"), 0)?
+  let view = lab.turn(old, 0)?
+  # A lock that the filesystem lost, as when the file sits on a share that dropped its clients.
+  let lock = old.lock
+  if lock != null { fs.unlock(lock) }
+  let new = runtime.open(path, [lab.KIND])?
+  assert new.generation == old.generation + 1
+  let before = dump(new.db)?
+  assert lab.refusal(try { runtime.commit(old, view, drive.just(.Advance(1)), 0)? }) == "fenced"
+  assert dump(new.db)? == before
+  let _ = lab.go(new, .Perform(1, drive.request("op", null, .Keyed)), 0)?
+  assert lab.refusal(try { runtime.next(old, 0)? }) == "fenced", "a replaced owner must not start effects"
+  let effect = lab.perform(new, 0)?
+  assert lab.refusal(try { runtime.settle(old, effect, .Applied(1), 0)? }) == "fenced"
+  old.db.close()
+  assert new.db.query("SELECT clean FROM store")?.rows[0][0] == 0
+}
+
+test s_a_replaced_owner_cannot_mark_the_store_clean { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let old = runtime.open(path, [lab.KIND])?
+  let lock = old.lock
+  if lock != null { fs.unlock(lock) }
+  let new = runtime.open(path, [lab.KIND])?
+  let _ = change_close(old)
+  assert new.db.query("SELECT clean FROM store")?.rows[0][0] == 0
+}
+
+proc change_close(owner: runtime.Owner) { runtime.close(runtime.Owner(db: owner.db, lock: null, generation: owner.generation, identity: owner.identity)) }
+
+test s_kind_versions_gate_who_runs_a_task { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let first = runtime.open(path, [runtime.Kind(name: "t", oldest: 1, current: 1)])?
+  let _ = runtime.submit(first.db, lab.task("a"), 0)?
+  runtime.close(first)
+  for kinds in [[], [runtime.Kind(name: "t", oldest: 2, current: 3)], [runtime.Kind(name: "u", oldest: 1, current: 1)]] {
+    let owner = runtime.open(path, kinds)?
+    assert lab.idle(owner, 0)? == null, "ran a task that this owner does not understand"
+    assert lab.row(owner, "a")?.phase == .Ready
+    runtime.close(owner)
+  }
+  let newer = runtime.open(path, [runtime.Kind(name: "t", oldest: 1, current: 2)])?
+  assert lab.go(newer, .Advance(1), 0)?.version == 1
+  assert lab.row(newer, "a")?.version == 2, "a commit adopts the owner's version"
+  runtime.close(newer)
+  let older = runtime.open(path, [lab.KIND])?
+  assert lab.idle(older, 0)? == null, "an older owner must not run newer state"
+}
+
+test s_a_task_that_keeps_killing_its_owner_faults { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let first = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(first.db, lab.task("a"), 0)?
+  let _ = lab.go(first, .Advance(1), 0)?
+  drive.kill(first)
+  for _ in range(runtime.RESTARTS) {
+    let owner = runtime.open(path, [lab.KIND])?
+    assert lab.turn(owner, 0)?.id == "a"
+    drive.kill(owner)
+  }
+  let last = runtime.open(path, [lab.KIND])?
+  assert lab.idle(last, 0)? == null
+  assert lab.row(last, "a")?.verdict == .Faulted
+}
+
+test s_a_commit_or_a_clean_close_forgives_restarts { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let first = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(first.db, lab.task("a"), 0)?
+  runtime.close(first)
+  for _ in range(runtime.RESTARTS * 2) {
+    let owner = runtime.open(path, [lab.KIND])?
+    let _ = lab.turn(owner, 0)?
+    runtime.close(owner)
+  }
+  for n in range(runtime.RESTARTS * 2) {
+    let owner = runtime.open(path, [lab.KIND])?
+    let _ = lab.go(owner, .Advance(n), 0)?
+    drive.kill(owner)
+  }
+  let last = runtime.open(path, [lab.KIND])?
+  assert lab.turn(last, 0)?.id == "a"
+}
+
+test s_files_that_are_no_store_are_refused_untouched { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let text = dir / "text"
+  text.write("not a database, and long enough to have a header of its own ..............................................", mode: 0o600)
+  assert lab.refusal(try { runtime.open(text, [lab.KIND])? }) != "ok"
+  assert text.read_text()?.starts_with("not a database")
+  let foreign = dir / "foreign"
+  let other = sqlite.open(foreign, mode: .Create)?
+  let _ = other.execute("CREATE TABLE mine (x INTEGER)")?
+  other.close()
+  foreign.chmod(0o600)
+  assert lab.refusal(try { runtime.open(foreign, [lab.KIND])? }) == "invalid"
+  assert lab.refusal(try { runtime.connect(dir / "absent")? }) == "invalid"
+  assert !(dir / "absent").exists()?, "a visitor must not create a store"
+  let blank = dir / "blank"
+  blank.write("", mode: 0o600)
+  assert lab.refusal(try { runtime.connect(blank)? }) == "invalid"
+  runtime.close(runtime.open(blank, [lab.KIND])?)
+}
+
+test s_a_store_readable_by_others_is_refused { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  runtime.close(runtime.open(path, [lab.KIND])?)
+  assert fs.stat(path)?.mode % 512 == 0o600
+  path.chmod(0o640)
+  assert lab.refusal(try { runtime.open(path, [lab.KIND])? }) == "invalid"
+  path.chmod(0o600)
+  runtime.close(runtime.open(path, [lab.KIND])?)
+}
+
+test s_a_newer_schema_is_refused_unchanged { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(owner.db, lab.task("a"), 0)?
+  let _ = owner.db.execute(f"PRAGMA user_version = {runtime.SCHEMA.len() + 1}")?
+  runtime.close(owner)
+  assert lab.refusal(try { runtime.open(path, [lab.KIND])? }) != "ok"
+  assert lab.refusal(try { runtime.connect(path)? }) != "ok"
+  let raw = sqlite.open(path, mode: .ReadWrite)?
+  assert raw.query("PRAGMA user_version")?.rows[0][0] == runtime.SCHEMA.len() + 1
+  assert raw.query("SELECT count(*) FROM task")?.rows[0][0] == 1
+}
+
+test s_damage_after_a_crash_is_reported { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(owner.db, lab.task("a"), 0)?
+  for n in range(100) { let _ = runtime.signal(owner.db, "a", f"k{n}", lab.text(200), 0)? }
+  let _ = owner.db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
+  # Opening a store reads no signals, so only a deliberate check can notice this.
+  let page = owner.db.query("SELECT rootpage FROM sqlite_schema WHERE name = 'signal'")?.rows[0][0].require(Int)?
+  drive.kill(owner)
+  let file = fs.open_file(path, writable: true)?
+  file.write_at((page - 1) * 4096, lab.text(4096))
+  file.close()
+  assert lab.refusal(try { runtime.open(path, [lab.KIND])? }) == "corrupt"
+  # The refusal released the lock and the file, so a restored copy can take their place.
+  path.remove()
+  runtime.close(runtime.open(path, [lab.KIND])?)
+}
+
+test s_a_full_disk_fails_the_call_and_nothing_else { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(owner.db, lab.task("a"), 0)?
+  let view = lab.turn(owner, 0)?
+  let pages = owner.db.query("PRAGMA page_count")?.rows[0][0].require(Int)?
+  let _ = owner.db.query(f"PRAGMA max_page_count = {pages}")?
+  let big = lab.text(60000)
+  let before = dump(owner.db)?
+  assert lab.refusal(try { runtime.commit(owner, view, drive.just(.Advance(big)), 0)? }) == "other"
+  assert dump(owner.db)? == before
+  invariants.hold(owner.db)
+  let _ = owner.db.query("PRAGMA max_page_count = 100000")?
+  assert runtime.commit(owner, view, drive.just(.Advance(big)), 0)? is .Committed(_)
+}
+
+test s_every_writer_is_durable { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  let visitor = runtime.connect(path)?
+  for db in [owner.db, visitor] {
+    assert db.query("PRAGMA journal_mode")?.rows[0][0] == "wal"
+    assert db.query("PRAGMA synchronous")?.rows[0][0] == 2
+    assert db.query("PRAGMA fullfsync")?.rows[0][0] == 1
+    assert db.query("PRAGMA checkpoint_fullfsync")?.rows[0][0] == 1
+  }
+}
+
+test s_a_torn_log_recovers_to_a_committed_state { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let path = dir / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  let _ = owner.db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
+  let _ = owner.db.query("PRAGMA wal_autocheckpoint = 0")?
+  var states: List[List[Str]] = [dump(owner.db)?]
+  for name in ["a", "b", "c"] {
+    let _ = runtime.submit(owner.db, lab.task(name), 0)?
+    states += [dump(owner.db)?]
+  }
+  for n in range(12) {
+    if n % 4 == 3 {
+      let _ = lab.go(owner, .Join(n, ["x", "y"], .AllOf), 0, children: [lab.task("x"), lab.task("y")])?
+    } else { let _ = lab.go(owner, .Advance(n), 0)? }
+    states += [dump(owner.db)?]
+  }
+  let main = path.read_bytes()?
+  let log = fp"{path}-wal".read_bytes()?
+  drive.kill(owner)
+  let seen: List[Int] = collect {
+    for n in range(60) {
+      let copy = fp"{dir}/cut-{n}.xd"
+      copy.write(main, mode: 0o600)
+      fp"{copy}-wal".write(log.slice(0, log.len() * n / 59), mode: 0o600)
+      let db = runtime.connect(copy)?
+      invariants.hold(db)
+      let state = dump(db)?
+      db.close()
+      let place = [i for i in range(states.len()) if states[i] == state]
+      assert !place.is_empty(), f"cut {n} recovered to a state that was never committed"
+      yield place[0]
+    }
+  }
+  assert seen == (seen |> sort()), "a longer log must not recover to less"
+  assert seen[0] == 0 and seen[59] == states.len() - 1
+}
+
+test s_prune_keeps_the_receipt { |ctx|
+  let owner = lab.one()?
+  let _ = lab.go(owner, .Join(1, ["x"], .AllOf), 0, children: [lab.task("x")])?
+  assert lab.refusal(try { runtime.prune(owner.db, "a")? }) == "invalid"
+  let _ = lab.go(owner, .Perform(1, drive.request("op", null, .Keyed)), 0)?
+  let _ = runtime.settle(owner, lab.perform(owner, 0)?, .Applied(1), 0)?
+  let _ = lab.go(owner, .Finish(model.Outcome(verdict: .Completed, value: 1)), 0)?
+  assert lab.refusal(try { runtime.prune(owner.db, "a/x")? }) == "invalid"
+  let _ = lab.go(owner, .Finish(model.Outcome(verdict: .Completed, value: "kept")), 0)?
+  assert runtime.prune(owner.db, "a")? == 1
+  assert [r.id for r in runtime.list(owner.db, finished: true)?] == ["a"]
+  assert lab.row(owner, "a")?.value == "\"kept\""
+  assert runtime.submit(owner.db, lab.task("a"), 0)? == .Duplicate
+}
+
+test s_a_backup_of_a_live_store_opens { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let owner = runtime.open(dir / "s.xd", [lab.KIND])?
+  let _ = runtime.submit(owner.db, lab.task("a"), 0)?
+  let _ = lab.go(owner, .Advance(1), 0)?
+  runtime.backup(owner.db, dir / "copy.xd")
+  assert lab.refusal(try { runtime.backup(owner.db, dir / "copy.xd")? }) == "invalid"
+  let _ = lab.go(owner, .Advance(2), 0)?
+  let copy = runtime.open(dir / "copy.xd", [lab.KIND])?
+  assert lab.turn(copy, 0)?.checkpoint == 1
+  invariants.hold(copy.db)
+}
