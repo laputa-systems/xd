@@ -126,7 +126,8 @@ export type Row = {
   value: Str?, live: Int, effects: Int, restarts: Int, marked: Int, revision: Int, admitted_at: Int, ended_at: Int?,
 }
 
-## A stored effect. An open effect has a `ticket` exactly while an owner holds a turn for it. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
+## A stored effect. An open effect has a `ticket` from the start of a turn until its answer
+## or the next owner. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
 export type EffectRow = {
   task: Str, number: Int, operation: Str, payload: Str, policy: model.Policy, attempts: Int, delay: Int,
   state: EffectState, attempt: Int, probes: Int, ticket: Int, cleanup: Int, result: Str?, note: Str?,

@@ -20,6 +20,16 @@ xd work takes no resources from Tier 1 projects, does not touch the usr migratio
 3. At each gate, survey the consumer's landed revisions and contracts again and freeze exact pins and the acceptance denominator. Until then xd is exercised by synthetic consumers only. Do not guess at those interfaces or start a parallel usr rewrite.
 4. xd owns generic tasks, storage transactions, signals, timers, scheduling and recovery. xfx owns model calls, context, permissions, tools, transcript and agent semantics; optional durable driver consumes xd. usr owns fleet admission, claims, leases, routing, worker supervision, sandboxing, organizational memory and coordinator policy. No xd imports of xfx or usr. stats is a telemetry consumer, not authority. No production changes outside xd without normal owner review, fleet claims and explicit authorization.
 
+## State on 2026-12-25
+
+D0 to D3 are implemented and reviewed. Evidence is in [#1](https://github.com/laputa-systems/xd/pull/1). Open work that needs no gate:
+
+- Restart a real machine under load. The power cuts in CI stop a block device; no test restarts a kernel.
+- Cut the power on macOS. Only its flush settings are checked.
+- Prove `transition` in Lean if its rules grow. Today the exhaustive exploration covers every state that six events of a small alphabet can reach.
+- Decide what a restored backup should do about effects that came after it. Today it keeps the store's identity and repeats them under the same keys.
+- Drop `text_cell`, `int_cell` and the block forms that lint would rewrite once the XSH pin has [XSH-690, XSH-691 and XSH-692](https://github.com/laputa-systems/xsh/blob/master/TODO.md).
+
 ## Reference and substrate
 
 Primary semantic reference: [Pi Durable normative specification at b4e3aa90](https://github.com/earendil-works/pi/blob/b4e3aa901eaa274b69bb87f3300a1bf64e6a71b7/packages/durable/docs/spec.md), [source at the same revision](https://github.com/earendil-works/pi/tree/b4e3aa901eaa274b69bb87f3300a1bf64e6a71b7/packages/durable). Its atomic commit, task checkpoint, ownership, replay and wake semantics are the donor, not its agent-specific API or Chord UI. Build and run it only as a development oracle where applicable; do not import Pi code into deployed xd. Record provenance and verify license/notice obligations before importing any code or fixtures. No requirement for API, storage, wire or byte parity.
