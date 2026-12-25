@@ -40,7 +40,7 @@
   {"name":"a cancelled task may sleep","file":"xd/model.xsh","find":"return refuse(\"a cancelled task cannot sleep\") when facts.cancelled","replace":"return refuse(\"a cancelled task cannot sleep\") when due < -1"},
   {"name":"a join on any waits for all","file":"xd/model.xsh","find":"verdicts |> any { |v| v != null }","replace":"verdicts |> all { |v| v != null }"},
   {"name":"retries do not back off","file":"xd/model.xsh","find":"wanted = wanted * 2","replace":"wanted = wanted * 1"},
-  {"name":"the owner misses a visitor inside the gate","file":"xd/gate.xsh","find":"      let _ = occupied(gate.path, limit)?\n      return Ok(())","replace":"      ()"},
-  {"name":"a visitor does not wake the owner","file":"xd/gate.xsh","find":"unix.connect_stream(socket(path), 1s)","replace":"unix.connect_stream(fp\"{path}.nothing\", 1s)"},
+  {"name":"the owner takes a knock for a commit","file":"xd/gate.xsh","find":"barred(gate.path, if left != null and left < STALL { left } else { STALL })?\n  return Ok(()) when lock == null\n  defer fs.unlock(lock)","replace":"barred(gate.path, 0ms)?\n  defer { if lock != null { fs.unlock(lock) } }"},
+  {"name":"a visitor does not wake the owner","file":"xd/gate.xsh","find":"unix.connect_stream(socket(path), 100ms)","replace":"unix.connect_stream(fp\"{path}.nothing\", 100ms)"},
   {"name":"a park ignores its deadline","file":"xd/gate.xsh","find":"events: [\"readable\"]}], left)?","replace":"events: [\"readable\"]}], 10s)?"}
 ]

@@ -47,7 +47,9 @@ Deadlines are wall-clock milliseconds and every call takes the clock as an argum
 wake; it never takes one back. Deadlines that passed while nothing ran are due at once.
 
 An idle owner sleeps in `poll` on a socket. A visitor locks `STORE.gate`, connects to `STORE.wake`, commits and leaves.
-The kernel closes the connection and drops the lock if the visitor dies, so a committed change always wakes the owner.
+The kernel closes the connection and drops the lock if the visitor dies. The connection stays queued until the owner takes
+it, and the owner takes connections only while it holds the lock itself. By then every visitor that knocked has
+committed or died, so the owner's next look sees each commit and no knock is used up early.
 The socket path is limited to about a hundred bytes, and so is the store's.
 
 ## Effects

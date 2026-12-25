@@ -36,7 +36,7 @@ cannot know whether an effect happened, it says so and waits for a decision. See
 xsh dev/check-runtime.xsh
 xsht check .
 xsht lint .
-xsht test                                   # 116 frozen cases, about a minute
+xsht test                                   # 117 frozen cases, about a minute
 xsh dev/controls.xsh                        # 44 deliberate defects, all of which the tests must notice
 xsh dev/verify.xsh . "$(git rev-parse HEAD)" # score report of a clean checkout
 sudo env "PATH=$PATH" xsh dev/powercut.xsh DIRECTORY   # Linux, on a disposable machine

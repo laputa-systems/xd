@@ -66,6 +66,7 @@
       "tests/events.xsh::e_cancellation_ends_children_first",
       "tests/events.xsh::e_idle_names_the_earliest_deadline",
       "tests/events.xsh::e_many_deadlines_at_once_all_fire",
+      "tests/events.xsh::e_no_visit_in_a_burst_is_missed",
       "tests/events.xsh::e_signals_to_nobody_are_answered",
       "tests/events.xsh::e_the_first_listed_key_wins",
       "tests/events.xsh::e_the_inbox_is_bounded",
