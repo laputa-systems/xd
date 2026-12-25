@@ -38,5 +38,5 @@ disk that lies.
 
 ## Not covered
 
-- A power cut on macOS. The flush settings are checked there, their effect is not.
+- A power cut on macOS. The flush calls are checked, their effect is not: every file-backed xd connection sets `synchronous = FULL`, `fullfsync = ON` and `checkpoint_fullfsync = ON` (`xd/runtime.xsh`), and with the pinned XSH's bundled SQLite 3.54.1 those pragmas make WAL commit and checkpoint syncs issue `fcntl(F_FULLFSYNC)`; a syscall trace on macOS arm64 observed them on every WAL and database sync, while a raw WAL + `synchronous = FULL` control recorded `fsync` only. No test here cuts power to a Mac or discards the unified buffer cache, and a VM disk is a host file, so what the drive keeps rests on SQLite's path and the hardware.
 - Network filesystems, more than one host, hostile local users with write access to the store.
