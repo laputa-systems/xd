@@ -37,3 +37,6 @@ runs them on the pinned Pi with its SQLite storage and must reproduce `conforman
 
 Pi is MIT, copyright 2026 Earendil Inc. xd contains no Pi code. `dev/oracle/trace.ts` calls Pi's public interface and its
 test helpers, runs only inside a Pi checkout and is not shipped. The traces are recorded output.
+
+xd is Apache-2.0, the fleet's license for new work. `dev/acquire` and `dev/check-runtime.xsh` come from xmcp, which has the
+same owner.
