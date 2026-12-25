@@ -13,7 +13,8 @@ use xd.runtime
 # Longest wait for a visitor that is inside the gate, longer than SQLite's own busy timeout.
 const STALL = 10s
 
-# Longest sleep before a deadline. `poll` takes at most 24 days and does not see the wall clock change.
+# Longest sleep before a deadline, in milliseconds. `poll` does not see the wall clock change, and on macOS it
+# takes at most 24 days.
 const NAP = 60000
 
 ## The owner's end of the gate.
@@ -56,9 +57,16 @@ export proc listen(path: Path) -> Result[Gate, Error] {
   Err(model.XdError.Held("a visitor has been inside the gate for too long"))
 }
 
+## How long an owner may sleep at `now` before it looks again, null for ever.
+export pure nap(due: Int?, now: Int) -> Duration? {
+  return null when due == null
+  return 0ms when due <= now
+  if due - now > NAP { NAP * 1ms } else { (due - now) * 1ms }
+}
+
 ## Sleep until a visitor has left or `due` is reached. It may return early, so ask `next` again.
 export proc park(gate: Gate, due: Int?, now: Int) -> Result[Unit, Error] {
-  let left: Duration? = if due == null { null } else if due <= now { 0ms } else if due - now > NAP { NAP * 1ms } else { (due - now) * 1ms }
+  let left = nap(due, now)
   let events = unix.poll_fds([{fd: gate.listener, events: ["readable"]}], left)?
   return Ok(()) when events.is_empty()
   # A connection may be taken only while nobody is inside. Taken earlier, it would be gone when its visitor

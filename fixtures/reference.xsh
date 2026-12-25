@@ -6,7 +6,7 @@
 use xd.model
 
 ## The current effect of a task.
-export type Deed = {policy: model.Policy, attempts: Int, delay: Int, attempt: Int, probes: Int, state: Str, cleanup: Bool}
+export type Deed = {policy: model.Policy, attempts: Int, delay: Int, attempt: Int, probes: Int, state: Str, out: Bool, cleanup: Bool}
 
 ## One task.
 export type Node = {
@@ -57,10 +57,9 @@ pure stop(world: World, node: Node) -> Node {
   return {...marked, phase: rest} when node.phase == "ready"
   let deed = node.deed
   if node.phase == "performing" and deed != null {
-    return marked when deed.state == "started"
+    return marked when deed.out
     if deed.state == "pending" { return {...marked, phase: rest, cause: "effect-dropped", due: null, deed: {...deed, state: "dropped"}} }
-    return marked when deed.state == "doubt" and deed.probes > 0
-    return {...marked, due: 0, deed: {...deed, state: "doubt", probes: 0}}
+    return {...marked, due: 0, deed: {...deed, state: "doubt", probes: if deed.state == "unknown" { 0 } else { deed.probes }}}
   }
   {...awake(marked, "cancel-asked"), phase: rest}
 }
@@ -158,7 +157,7 @@ export pure step(world: World, id: Str, wanted: Try, now: Int) -> World {
       settled(put(world, {...node, phase: "joining", state: state, names: names, gather: text, cause: null}))
     }
     Act(state, policy, attempts) => {
-      let deed = Deed(policy:, attempts:, delay: 10, attempt: 0, probes: 0, state: "pending", cleanup: node.cancelled)
+      let deed = Deed(policy:, attempts:, delay: 10, attempt: 0, probes: 0, state: "pending", out: false, cleanup: node.cancelled)
       put(world, {...node, phase: "performing", state: state, due: now, deed: deed, cause: null})
     }
     End(verdict) => {
@@ -246,14 +245,14 @@ export pure begun(world: World, id: Str, now: Int) -> World {
   let deed = node.deed
   return world when deed == null
   if runnable(world, now)[id] == "reconcile" {
-    return put(world, {...node, due: null, deed: {...deed, probes: deed.probes + 1}})
+    return put(world, {...node, due: null, deed: {...deed, probes: deed.probes + 1, out: true}})
   }
-  put(world, {...node, due: null, deed: {...deed, attempt: deed.attempt + 1, probes: 0, state: "started"}})
+  put(world, {...node, due: null, deed: {...deed, attempt: deed.attempt + 1, probes: 0, state: "started", out: true}})
 }
 
 pure answered(world: World, node: Node, deed: Deed, state: Str, cause: Str) -> World {
   let rest = if node.cancelled and open_kids(world, node.id) { "closing" } else { "ready" }
-  put(world, {...node, phase: rest, cause: cause, due: null, deed: {...deed, state: state}})
+  put(world, {...node, phase: rest, cause: cause, due: null, deed: {...deed, state: state, out: false}})
 }
 
 ## The handed-out effect was settled.
@@ -267,12 +266,12 @@ export pure found(world: World, id: Str, finding: model.Finding, now: Int) -> Wo
     model.NotApplied(_) => {
       if node.cancelled and !deed.cleanup { return answered(world, node, deed, "dropped", "effect-dropped") }
       if deed.attempt >= deed.attempts { return answered(world, node, deed, "rejected", "effect") }
-      put(world, {...node, due: now + waited(deed.delay, deed.attempt), deed: {...deed, state: "pending", probes: 0}})
+      put(world, {...node, due: now + waited(deed.delay, deed.attempt), deed: {...deed, state: "pending", probes: 0, out: false}})
     }
     model.Doubt(_) => {
-      if deed.probes == 0 { return put(world, {...node, due: now + waited(deed.delay, deed.attempt), deed: {...deed, state: "doubt"}}) }
+      if deed.probes == 0 { return put(world, {...node, due: now + waited(deed.delay, deed.attempt), deed: {...deed, state: "doubt", out: false}}) }
       if node.cancelled and !deed.cleanup { return answered(world, node, deed, "uncertain", "effect") }
-      put(world, {...node, due: null, deed: {...deed, state: "unknown"}})
+      put(world, {...node, due: null, deed: {...deed, state: "unknown", out: false}})
     }
   }
 }
@@ -282,8 +281,8 @@ export pure reopened(world: World) -> World {
   var next = world
   for {value: node} in world.nodes {
     let deed = node.deed
-    if node.phase == "performing" and deed != null and (deed.state == "started" or (deed.state == "doubt" and deed.probes > 0)) {
-      next = put(next, {...node, due: 0, deed: {...deed, state: "doubt"}})
+    if node.phase == "performing" and deed != null and deed.out {
+      next = put(next, {...node, due: 0, deed: {...deed, state: "doubt", out: false}})
     }
   }
   next

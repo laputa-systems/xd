@@ -19,7 +19,7 @@ shared hillclimb tools; compare two reports with their `compare.xsh`. A case tha
 | Kills | `k_` | The same with real processes and SIGKILL |
 | Command line | `x_` | The CLI and the example |
 
-After every step the tests check 20 laws of the stored state with queries that share no code with the runtime
+After every step the tests check 21 laws of the stored state with queries that share no code with the runtime
 (`fixtures/invariants.xsh`). The services of the consumers keep their own record of what was applied and how often.
 
 Set `XD_DEPTH=6` to explore all sequences of six events instead of five.

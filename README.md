@@ -16,7 +16,7 @@ xsh examples/order.xsh .work/orders.xd order-1 &
 xsh xd.xsh signal .work/orders.xd order-1 delivered '"front door"'
 ```
 
-[examples/order.xsh](examples/order.xsh) is a complete owner in 65 lines. The loop is always the same:
+[examples/order.xsh](examples/order.xsh) is a complete owner in one short file. The loop is always the same:
 
 | `next` returns | The owner |
 | --- | --- |
@@ -36,8 +36,8 @@ cannot know whether an effect happened, it says so and waits for a decision. See
 xsh dev/check-runtime.xsh
 xsht check .
 xsht lint .
-xsht test                                   # 130 frozen cases, about a minute
-xsh dev/controls.xsh                        # 56 deliberate defects, all of which the tests must notice
+xsht test                                   # 134 frozen cases, about a minute
+xsh dev/controls.xsh                        # 58 deliberate defects, all of which the tests must notice
 xsh dev/verify.xsh . "$(git rev-parse HEAD)" # score report of a clean checkout
 sudo env "PATH=$PATH" xsh dev/powercut.xsh DIRECTORY   # Linux, on a disposable machine
 xsh dev/bench.xsh

@@ -382,3 +382,13 @@ test s_oversized_children_and_names_fault_the_task { |ctx|
     assert lab.row(owner, "a")?.verdict == .Faulted
   }
 }
+
+test s_a_backup_spares_the_files_of_others { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let owner = lab.one()?
+  let other = dir / "copy.xd.partial"
+  other.mkdir()
+  (other / "file").write("mine")
+  assert lab.refusal(try { runtime.backup(owner.db, dir / "copy.xd")? }) == "invalid"
+  assert (other / "file").read_text()? == "mine" and !(dir / "copy.xd").exists()?
+}

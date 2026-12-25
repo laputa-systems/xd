@@ -34,8 +34,8 @@ are until an owner that knows them comes.
 - Cancelling marks the whole subtree in one transaction. Tasks then run once more, children first, to clean up. A
   cancelled task cannot sleep, wait or create children, but it can perform effects to compensate.
 - A task joins only its own children, so waits cannot form a cycle.
-- A step that breaks a rule, or changes nothing, faults its task. So does a task that has been handed out again after
-  five unclean stops and still has not committed: it probably causes them.
+- A step that breaks a rule, or changes nothing, faults its task. So does a ready task that five unclean stops
+  or more have kept from committing: it probably causes them.
 
 ## Signals and time
 

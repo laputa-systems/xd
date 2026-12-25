@@ -328,3 +328,10 @@ test e_a_wrong_path_is_left_alone { |ctx|
   assert lab.refusal(try { gate.enter(dir / "absent")? }) == "invalid"
   assert !(dir / "absent.gate").exists()?
 }
+
+test e_an_owner_with_a_deadline_looks_at_the_clock_each_minute { |ctx|
+  assert gate.nap(null, 5) == null
+  assert gate.nap(4, 5) == 0ms and gate.nap(5, 5) == 0ms
+  assert gate.nap(1005, 5) == 1s and gate.nap(60005, 5) == 60s
+  assert gate.nap(60006, 5) == 60s and gate.nap(9223372036854775807, 0) == 60s
+}

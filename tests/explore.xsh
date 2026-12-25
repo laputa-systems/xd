@@ -1,5 +1,6 @@
 ##! Seeded and exhaustive event sequences, compared with the reference after every event.
 
+use fixtures.drive
 use fixtures.explore
 use fixtures.lab
 use fixtures.reference
@@ -182,10 +183,11 @@ test explore_every_small_state {
   assert known.len() > 200, f"only {known.len()} states from {checked} sequences"
 }
 
-# One random history in which effects overlap and visitors come between a turn and its answer.
-proc juggle(first: Int, events: Int) -> Result[Int] {
-  let owner = runtime.ephemeral(explore.KINDS)?
-  defer owner.db.close()
+# One random history in which effects overlap and visitors come between a turn and its answer. With a file, some
+# events end the owner while it holds turns.
+proc juggle(first: Int, events: Int, file: Path?) -> Result[Int] {
+  var owner = if file == null { runtime.ephemeral(explore.KINDS)? } else { runtime.open(file, explore.KINDS)? }
+  var stops = 0
   var world = reference.empty()
   var held: List[runtime.Effect] = []
   var overtaken = 0
@@ -230,6 +232,18 @@ proc juggle(first: Int, events: Int) -> Result[Int] {
           assert lab.refusal(try { runtime.settle(owner, effect, .Applied(9), now)? }) == "stale", f"{label}: {effect.key} was answered twice"
         }
       }
+      9 => {
+        if file != null and stops < 4 {
+          stops += 1
+          drive.kill(owner)
+          owner = runtime.open(file, explore.KINDS)?
+          world = reference.reopened(world)
+          for effect in held {
+            assert lab.refusal(try { runtime.settle(owner, effect, .Applied(9), now)? }) == "stale", f"{label}: a dead owner's turn was settled"
+          }
+          held = []
+        }
+      }
       else => {
         world = reference.tick(world, now)
         let turn = runtime.next(owner, now)?
@@ -263,10 +277,16 @@ proc juggle(first: Int, events: Int) -> Result[Int] {
     }
     explore.agree(owner.db, world, label)
   }
+  runtime.close(owner)
   Ok(overtaken)
 }
 
 test explore_random_with_overlap {
-  let overtaken = range(40) |> par-map(jobs: 6) { |n| juggle(77 + n * 15485863, 150)? }
+  let overtaken = range(40) |> par-map(jobs: 6) { |n| juggle(77 + n * 15485863, 150, null)? }
   assert (overtaken |> sum()) > 5, "no visitor came between a turn and its answer"
+}
+
+test explore_random_with_lost_turns { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let _ = range(12) |> par-map(jobs: 6) { |n| juggle(3 + n * 32452843, 120, fp"{dir}/{n}.xd")? }
 }

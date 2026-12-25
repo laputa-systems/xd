@@ -295,3 +295,18 @@ test f_an_oversized_answer_leaves_the_turn_open { |ctx|
   }
   let _ = settle(owner, effect, .Applied("stored elsewhere"), 0)?
 }
+
+test f_cancelling_after_a_crash_in_a_reconciliation_ends { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let first = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(first.db, lab.task("a"), 0)?
+  let _ = lab.go(first, .Perform(1, drive.request("op", null, .Once)), 0)?
+  let _ = settle(first, lab.perform(first, 0)?, .Doubt("lost"), 0)?
+  let _ = lab.probe(first, 100)?
+  drive.kill(first)
+  let next = runtime.open(path, [lab.KIND])?
+  invariants.hold(next.db)
+  let _ = runtime.cancel(next.db, "a", "stop")?
+  let _ = settle(next, lab.probe(next, 100)?, .Applied(1), 100)?
+  assert lab.stopping(next, 100)?.wake == model.Settled(.Applied(1))
+}

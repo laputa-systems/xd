@@ -20,7 +20,7 @@ export const APPLICATION = 2019836004
 ## Live tasks above which `submit` refuses new roots.
 export const CAPACITY = 100000
 
-## Unclean stops that a ready task may see without committing. At the next one it faults.
+## How often a task is handed out again after an unclean stop without having committed. Then it faults.
 export const RESTARTS = 5
 
 ## Reconciliations of one doubt before it waits for `resolve`.
@@ -126,7 +126,7 @@ export type Row = {
   value: Str?, live: Int, effects: Int, restarts: Int, marked: Int, revision: Int, admitted_at: Int, ended_at: Int?,
 }
 
-## A stored effect. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
+## A stored effect. An open effect has a `ticket` exactly while an owner holds a turn for it. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
 export type EffectRow = {
   task: Str, number: Int, operation: Str, payload: Str, policy: model.Policy, attempts: Int, delay: Int,
   state: EffectState, attempt: Int, probes: Int, ticket: Int, cleanup: Int, result: Str?, note: Str?,
@@ -376,9 +376,10 @@ proc take(db: SqliteDb, kinds: List[Kind]) -> Result[StoreRow, Error] {
   let after = sqlite.rows(db, """UPDATE store SET generation = generation + 1, clean = 0, seq = seq + 1,
     suspect = CASE clean WHEN 1 THEN 0 ELSE seq END RETURNING identity, generation, clean, seq, suspect, live""")?.require(List[StoreRow])?[0]
   let _ = change(db, """UPDATE task SET due = 0 WHERE phase = 'performing' AND EXISTS (
-    SELECT 1 FROM effect WHERE effect.task = task.id AND number = effects AND (state = 'started' OR state = 'doubt' AND probes > 0))""", [])?
-  let _ = change(db, "UPDATE effect SET ticket = 0 WHERE state = 'doubt' AND probes > 0", [])?
-  let _ = change(db, "UPDATE effect SET state = 'doubt', note = 'the owner stopped during the attempt' WHERE state = 'started'", [])?
+    SELECT 1 FROM effect WHERE effect.task = task.id AND number = effects AND state IN ('started', 'doubt') AND ticket > 0)""", [])?
+  let _ = change(db, """UPDATE effect SET state = 'doubt', ticket = 0,
+    note = CASE state WHEN 'started' THEN 'the owner stopped during the attempt' ELSE note END
+    WHERE state IN ('started', 'doubt') AND ticket > 0""", [])?
   db.commit()
   Ok(after)
 }
@@ -404,9 +405,12 @@ export proc ephemeral(kinds: List[Kind]) -> Result[Owner, Error] {
 export proc backup(db: SqliteDb, target: Path) -> Result[Unit, Error] {
   return Err(model.XdError.Invalid(f"{target} exists")) when target.exists()
   let partial = fp"{target}.partial"
-  partial.remove()
+  return Err(model.XdError.Invalid(f"{partial} exists")) when partial.exists()
   partial.write("", mode: 0o600)
-  let _ = change(db, "VACUUM INTO ?", [partial.display()])?
+  if let Err(failure) = change(db, "VACUUM INTO ?", [partial.display()]) {
+    partial.remove()
+    return Err(failure)
+  }
   fs.fsync(partial)
   partial.rename(to: target)
   fs.fsync(target.parent())
@@ -426,12 +430,12 @@ proc cancel_tree(db: SqliteDb, id: Str, whole: Bool, why: Str, seq: Int) {
   let scope = if whole { f"(id = ?1 AND phase <> 'done' OR {LIVE_BELOW})" } else { f"({LIVE_BELOW})" }
   let mine = f"SELECT id FROM task WHERE {scope} AND cancelled = 0 AND phase = 'performing'"
   let _ = change(db, f"UPDATE effect SET state = 'dropped', note = 'cancelled' WHERE state = 'pending' AND task IN ({mine})", [id])?
-  let _ = change(db, f"UPDATE effect SET state = 'doubt', probes = 0, ticket = 0 WHERE state = 'unknown' AND task IN ({mine})", [id])?
+  let _ = change(db, f"UPDATE effect SET state = 'doubt', probes = 0 WHERE state = 'unknown' AND task IN ({mine})", [id])?
   let current_state = "(SELECT state FROM effect WHERE effect.task = task.id AND number = task.effects)"
-  let probes = "(SELECT probes FROM effect WHERE effect.task = task.id AND number = task.effects)"
+  let ticket = "(SELECT ticket FROM effect WHERE effect.task = task.id AND number = task.effects)"
   let _ = change(db, f"""UPDATE task SET cancelled = 1, cancel_reason = ?2, revision = revision + 1, turn = ?3,
     parked = NULL,
-    due = CASE WHEN phase = 'performing' AND {current_state} = 'doubt' AND {probes} = 0 THEN 0 END,
+    due = CASE WHEN phase = 'performing' AND {current_state} = 'doubt' AND {ticket} = 0 THEN 0 END,
     wake = CASE
       WHEN phase = 'ready' THEN wake
       WHEN phase = 'closing' AND verdict IS NOT NULL THEN NULL
@@ -744,7 +748,7 @@ proc doubtful(db: SqliteDb, row: Row, effect: EffectRow, note: Str, seq: Int) {
     conclude(db, effect, .Doubt(note), seq)
     return
   }
-  let _ = change(db, "UPDATE effect SET state = 'unknown', note = ? WHERE task = ? AND number = ?", [note, effect.task, effect.number])?
+  let _ = change(db, "UPDATE effect SET state = 'unknown', ticket = 0, note = ? WHERE task = ? AND number = ?", [note, effect.task, effect.number])?
   let _ = change(db, "UPDATE task SET due = NULL, revision = revision + 1 WHERE id = ?", [effect.task])?
 }
 
@@ -853,7 +857,7 @@ export proc settle(owner: Owner, turn: Effect, finding: model.Finding, now: Int)
       } else if effect.attempt >= effect.attempts {
         conclude(db, effect, .Rejected(f"gave up after {effect.attempt} attempts: {note}"), seq)
       } else {
-        let _ = change(db, "UPDATE effect SET state = 'pending', probes = 0, note = ? WHERE task = ? AND number = ?", [note, turn.task, turn.number])?
+        let _ = change(db, "UPDATE effect SET state = 'pending', probes = 0, ticket = 0, note = ? WHERE task = ? AND number = ?", [note, turn.task, turn.number])?
         let _ = change(db, "UPDATE task SET due = ? WHERE id = ?", [now + model.retry_delay(effect.delay, effect.attempt), turn.task])?
       }
     }
@@ -861,7 +865,7 @@ export proc settle(owner: Owner, turn: Effect, finding: model.Finding, now: Int)
       if probing {
         doubtful(db, row, effect, note, seq)
       } else {
-        let _ = change(db, "UPDATE effect SET state = 'doubt', note = ? WHERE task = ? AND number = ?", [note, turn.task, turn.number])?
+        let _ = change(db, "UPDATE effect SET state = 'doubt', ticket = 0, note = ? WHERE task = ? AND number = ?", [note, turn.task, turn.number])?
         let _ = change(db, "UPDATE task SET due = ? WHERE id = ?", [now + model.retry_delay(effect.delay, effect.attempt), turn.task])?
       }
     }
