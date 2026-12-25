@@ -1,0 +1,134 @@
+# Design
+
+## Parts
+
+| File | Holds |
+| --- | --- |
+| `xd/model.xsh` | Types and `transition`, the pure function that accepts or refuses a step |
+| `xd/runtime.xsh` | The schema and every transaction |
+| `xd/gate.xsh` | How other processes reach a store and wake its owner |
+| `xd.xsh` | JSON command line over the same calls |
+
+The runtime never calls task code. The owner asks `next` what to do, does it outside any transaction, and
+answers with `commit` or `settle`. So a store needs no registry of handlers, and a crash can only fall between
+two calls.
+
+## Tasks
+
+An identity is a path: `deploy/build/arm64` is a child of `deploy/build`. A root is submitted once; the same name
+with the same kind and input is a duplicate, with others a conflict, also after the task ended. A task has a kind and
+a version. An owner states which kinds and which range of versions it understands, and tasks outside it stay where they
+are until an owner that knows them comes.
+
+| Phase | Meaning |
+| --- | --- |
+| ready | `next` will hand it out |
+| sleeping | waits for a deadline, signals, or both |
+| joining | waits for children |
+| performing | has one open effect |
+| closing | its outcome, or its cancellation, waits for its children |
+| done | ended; only the receipt is left |
+
+- A step creates children and makes one move, together or not at all.
+- An owner task ends after its children. A task that ends without completing cancels its children first.
+- Cancelling marks the whole subtree in one transaction. Tasks then run once more, children first, to clean up. A
+  cancelled task cannot sleep, wait or create children, but it can perform effects to compensate.
+- A task joins only its own children, so waits cannot form a cycle.
+- A step that breaks a rule, or changes nothing, faults its task. So does a ready task that five unclean stops
+  or more have kept from committing: it probably causes them.
+
+## Signals and time
+
+A signal is one value under one key of one task. It is kept until the task waits for the key. A key takes one value and
+ends at most one wait, which makes a repeated delivery harmless and the order of deliveries irrelevant. The same key with
+another value answers `conflict`. A deadline that passes closes the keys it waited for, so a wait ends exactly one way.
+
+Deadlines are wall-clock milliseconds and every call takes the clock as an argument. A clock that steps back delays a
+wake; it never takes one back. Deadlines that passed while nothing ran are due at once. An owner that waits for a deadline
+looks at the clock at least once a minute, so a clock that steps forward, or a host that was suspended, delays a wake by
+no more than that. An owner that waits only for visitors does not wake at all.
+
+Used keys stay with their task until it ends, so that a late duplicate is recognised. A task that should run for years and
+use a new key each time grows without a bound; let it finish and submit its successor.
+
+An idle owner sleeps in `poll` on a socket. A visitor locks `STORE.gate`, connects to `STORE.wake`, commits and leaves.
+The kernel closes the connection and drops the lock if the visitor dies. The connection stays queued until the owner takes
+it, and the owner takes connections only while it holds the lock itself. By then every visitor that knocked has
+committed or died, so the owner's next look sees each commit and no knock is used up early.
+
+A visitor can also commit while the owner is inside `next`. So every transaction reads again what it acts on: an effect
+starts only if it is still wanted, and a step commits only on the revision it was decided on.
+
+## Effects
+
+A task asks for an effect in a committed step; that is the intent. `next` records the start of an attempt before it
+returns `Perform`. The owner calls the outside world and reports one of four findings:
+
+| Finding | Meaning | Then |
+| --- | --- | --- |
+| `Applied(value)` | It happened | The task gets the value |
+| `Rejected(note)` | It did not and never will | The task is told |
+| `NotApplied(note)` | It certainly did not happen | Another attempt after a backoff, until `attempts` are spent |
+| `Doubt(note)` | Nobody knows | Depends on the policy |
+
+An owner that dies during an attempt leaves it in doubt. What happens to a doubt:
+
+| Policy | Promise the task makes | After a doubt |
+| --- | --- | --- |
+| `Repeatable` | Running it twice does no harm | It runs again |
+| `Keyed` | The other side recognises `effect.key` | It runs again with the same key |
+| `Once` | None | `Reconcile`. It runs again only if that finds that it did not happen |
+
+The last attempt is reconciled whatever the policy. One reconciliation runs at a time and may take as long as it needs. One
+that ends in doubt, or five whose owner died, leave the effect `unknown`: the task waits, `unresolved` lists it, and `resolve` records what a person or a program found out.
+Time never decides it.
+
+`effect.key` is the store's random identity, the task and the effect's number. It is the same for every attempt and
+never used twice, except after a restore. `effect.fence` grows with every owner; a service that keeps the highest one it saw can refuse a stale owner.
+
+Cancelling revokes an effect that has not started, waits for one in flight, and reconciles one in doubt. If the doubt
+stays, the cancelled task is told so instead of waiting.
+
+**Not promised:** that an effect happens exactly once. A `Keyed` effect against a service that ignores the key, or a
+`Repeatable` one that is not, will be repeated.
+
+## Ownership
+
+One process owns a store: it holds a kernel lock on `STORE.owner` and has the highest generation number. Every write of
+an owner checks its generation in the same transaction, so an owner that lost its lock unnoticed cannot commit, start an
+effect or mark the store clean. `submit`, `signal`, `cancel` and `resolve` need no ownership.
+
+An owner runs one turn at a time. Work that should overlap belongs in children, and an owner may start several `Perform`
+turns before it settles the first. Ready tasks and due effects are handed out in the order in which they became ready.
+
+## Storage and its assumptions
+
+SQLite with a write-ahead log, `synchronous = FULL`, and full device flushes on macOS. A call that returned is on the
+disk, given a local filesystem and a disk that keeps what it acknowledged. Network filesystems are not supported.
+
+**Restoring a backup** turns a store back to an earlier time and keeps its identity. It asks again for every effect that
+came after the backup, under the same keys, and a key can then stand for another operation. Before a restored store runs,
+compare it with what the outside world has recorded.
+
+xd runs on Linux (x86-64 and arm64) and macOS (arm64), where the pinned XSH has releases. It handles no signals: a stop by
+SIGTERM is a crash, and a crash loses nothing that was acknowledged.
+
+After an unclean stop the file is checked before use and refused if damaged. Files of other programs, newer schemas and
+files that others can read are refused untouched. Only an owner migrates a schema.
+
+Checkpoints, inputs, signals and results are stored as plain JSON. **Do not put secrets in them**; store a reference.
+
+| Limit | Value |
+| --- | --- |
+| Encoded value or note | 64 KiB |
+| Name | 64 bytes |
+| Tree | 16 levels, 1024 children each |
+| Signals of one task that it has not waited for | 256 |
+| Live tasks before `submit` refuses | 100,000 |
+| Attempts of one effect | 100 |
+
+A value over the limit is refused. If it is the result of an effect, the turn stays open and the owner settles it again with
+a reference. A task that joins all its children gets their results in one value, at most 64 MiB.
+
+Ended tasks stay as receipts. Opening a store reads every task and effect, so its time grows with them. `prune` deletes everything below an ended root and keeps the root, whose name must never be
+admitted again.

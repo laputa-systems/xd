@@ -1,6 +1,6 @@
 # xd — durable execution in XSH
 
-Status: **D0–D3 authorized and in progress** (owner direction 2026-12-25). Tier 2. The generic runtime does not wait for usr or xfx; only consumer integration does. Production adoption needs separate owner approval. xd is an XSH-native, general-purpose durable execution substrate, not a second agent harness. The first production consumer is the usr fleet coordinator through xfx. No Pi, Roam, Node, Bun, TypeScript, Temporal service or external scheduler in the shipped dependency closure.
+Status: **D0–D3 implemented; the frozen cases are in `conformance/cases.json` and the way to check them in [qualification](qualification.md)** (owner direction 2026-12-25). D4 waits for Gate X, D5 for Gate U. Tier 2. The generic runtime does not wait for usr or xfx; only consumer integration does. Production adoption needs separate owner approval. xd is an XSH-native, general-purpose durable execution substrate, not a second agent harness. The first production consumer is the usr fleet coordinator through xfx. No Pi, Roam, Node, Bun, TypeScript, Temporal service or external scheduler in the shipped dependency closure.
 
 ## Sequencing and ownership
 
@@ -19,6 +19,16 @@ xd work takes no resources from Tier 1 projects, does not touch the usr migratio
 2. **Gate X (before D4):** finish xfx X3–X5, including existing milestone approvals, native qualification and the [future durable execution boundary](https://github.com/laputa-systems/xfx/blob/main/docs/roadmap.md#future-durable-execution-boundary-owner-direction-2026-12-25). XFX remains a standalone harness with a typed serializable turn-state/effect contract, tested without xd. X2 is closed; X3 is not yet authorized. Do not make xd a prerequisite for existing parity work.
 3. At each gate, survey the consumer's landed revisions and contracts again and freeze exact pins and the acceptance denominator. Until then xd is exercised by synthetic consumers only. Do not guess at those interfaces or start a parallel usr rewrite.
 4. xd owns generic tasks, storage transactions, signals, timers, scheduling and recovery. xfx owns model calls, context, permissions, tools, transcript and agent semantics; optional durable driver consumes xd. usr owns fleet admission, claims, leases, routing, worker supervision, sandboxing, organizational memory and coordinator policy. No xd imports of xfx or usr. stats is a telemetry consumer, not authority. No production changes outside xd without normal owner review, fleet claims and explicit authorization.
+
+## State on 2026-12-25
+
+D0 to D3 are implemented and reviewed. Evidence is in [#1](https://github.com/laputa-systems/xd/pull/1). Open work that needs no gate:
+
+- Restart a real machine under load. The power cuts in CI stop a block device; no test restarts a kernel.
+- Cut the power on macOS. Only its flush settings are checked.
+- Prove `transition` in Lean if its rules grow. Today the exhaustive exploration covers every state that six events of a small alphabet can reach.
+- Decide what a restored backup should do about effects that came after it. Today it keeps the store's identity and repeats them under the same keys.
+- Drop `text_cell`, `int_cell` and the block forms that lint would rewrite once the XSH pin has [XSH-690, XSH-691 and XSH-692](https://github.com/laputa-systems/xsh/blob/master/TODO.md).
 
 ## Reference and substrate
 

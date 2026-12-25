@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "inputs": [
+    {
+      "name": "xsh-aarch64-apple-darwin",
+      "version": "release-5490e600653dcc7ff29de5d278e29ed51073e8ac",
+      "sha256": "64a277b8b14d560ed4d0856e133bc301473e05cefa9fd6c0d1e0c99507d2a896",
+      "url": "https://github.com/laputa-systems/xsh/releases/download/release-5490e600653dcc7ff29de5d278e29ed51073e8ac/xsh-release-5490e600653dcc7ff29de5d278e29ed51073e8ac-aarch64-apple-darwin",
+      "size": 23467424,
+      "role": "tool",
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "name": "xsh-aarch64-linux-musl",
+      "version": "release-5490e600653dcc7ff29de5d278e29ed51073e8ac",
+      "sha256": "f5078fac8cb23afba9dc453ddc77bef3b463e0a7a53e11c3c7b7c4d174018863",
+      "url": "https://github.com/laputa-systems/xsh/releases/download/release-5490e600653dcc7ff29de5d278e29ed51073e8ac/xsh-release-5490e600653dcc7ff29de5d278e29ed51073e8ac-aarch64-linux-musl",
+      "size": 25998536,
+      "role": "tool",
+      "target": "aarch64-unknown-linux-musl"
+    },
+    {
+      "name": "xsh-x86_64-linux-musl",
+      "version": "release-5490e600653dcc7ff29de5d278e29ed51073e8ac",
+      "sha256": "29f485292fca0027849ba3aa24d483640c24e86cdc0addf8615c1742e8c7d888",
+      "url": "https://github.com/laputa-systems/xsh/releases/download/release-5490e600653dcc7ff29de5d278e29ed51073e8ac/xsh-release-5490e600653dcc7ff29de5d278e29ed51073e8ac-x86_64-linux-musl",
+      "size": 32740712,
+      "role": "tool",
+      "target": "x86_64-unknown-linux-musl"
+    },
+    {
+      "name": "xsht-aarch64-apple-darwin",
+      "version": "release-5490e600653dcc7ff29de5d278e29ed51073e8ac",
+      "sha256": "7f482973088f6154ff435dc61bc1eebd154214851c9162d1a6d9b1e7dc3fa633",
+      "url": "https://github.com/laputa-systems/xsh/releases/download/release-5490e600653dcc7ff29de5d278e29ed51073e8ac/xsht-release-5490e600653dcc7ff29de5d278e29ed51073e8ac-aarch64-apple-darwin",
+      "size": 34682848,
+      "role": "tool",
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "name": "xsht-aarch64-linux-musl",
+      "version": "release-5490e600653dcc7ff29de5d278e29ed51073e8ac",
+      "sha256": "11311e08d4c02de4b46174353ad68c13e5b9257cacae9766ba5ef8eb9b652455",
+      "url": "https://github.com/laputa-systems/xsh/releases/download/release-5490e600653dcc7ff29de5d278e29ed51073e8ac/xsht-release-5490e600653dcc7ff29de5d278e29ed51073e8ac-aarch64-linux-musl",
+      "size": 37672648,
+      "role": "tool",
+      "target": "aarch64-unknown-linux-musl"
+    },
+    {
+      "name": "xsht-x86_64-linux-musl",
+      "version": "release-5490e600653dcc7ff29de5d278e29ed51073e8ac",
+      "sha256": "a5aec34e48e2123c95d6ba2116ec41df6a55fc221a728b83a55874cd821a91c6",
+      "url": "https://github.com/laputa-systems/xsh/releases/download/release-5490e600653dcc7ff29de5d278e29ed51073e8ac/xsht-release-5490e600653dcc7ff29de5d278e29ed51073e8ac-x86_64-linux-musl",
+      "size": 46291048,
+      "role": "tool",
+      "target": "x86_64-unknown-linux-musl"
+    }
+  ]
+}
