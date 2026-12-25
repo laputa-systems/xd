@@ -278,6 +278,7 @@ test s_every_writer_is_durable { |ctx|
     assert db.query("PRAGMA fullfsync")?.rows[0][0] == 1
     assert db.query("PRAGMA checkpoint_fullfsync")?.rows[0][0] == 1
   }
+  if system.uname()?.sysname == "Darwin" { traced_flushes(ctx) }
 }
 
 const FLUSH_TRACER = r"""#include <fcntl.h>
@@ -358,9 +359,8 @@ proc flush_faults(records: List[List[Str]], store: Path) -> List[Str] {
   faults
 }
 
-test s_darwin_flush_is_full_fsync { |ctx|
-  guard system.uname()?.sysname == "Darwin" else { test.skip("requires macOS"); return }
-  let cc = process.which("cc") ?? { |_| fail "the macOS fullfsync test needs cc from the Xcode command line tools" }
+proc traced_flushes(ctx: TestContext) {
+  let cc = process.which("cc") ?? { |_| fail "the macOS fullfsync check needs cc from the Xcode command line tools" }
   let dir = test.temp_dir(ctx)?
   let source = dir / "flush_tracer.c"
   source.write(FLUSH_TRACER)
