@@ -1,0 +1,51 @@
+#!/bin/sh
+# Download the XSH pair that sources.lock.json pins for this host, verify it, and
+# print the directory holding xsh and xsht. Usage: dev/acquire [DIRECTORY]
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+root=${1:-"$here/.work/tools"}
+
+system=$(uname -s)
+machine=$(uname -m)
+case "$system-$machine" in
+  Darwin-arm64) target=aarch64-apple-darwin ;;
+  Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-musl ;;
+  Linux-x86_64) target=x86_64-unknown-linux-musl ;;
+  *) echo "acquire: no XSH release for $system $machine" >&2; exit 1 ;;
+esac
+
+digest() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# The lock keeps one field per line, with the target last in each input.
+pins=$(awk -F'"' -v target="$target" '
+  $2 == "name" { name = $4 }
+  $2 == "version" { version = $4 }
+  $2 == "sha256" { sha256 = $4 }
+  $2 == "url" { url = $4 }
+  $2 == "target" && $4 == target { sub(/-.*/, "", name); print name, version, sha256, url }
+' "$here/sources.lock.json")
+count=$(printf '%s\n' "$pins" | wc -l)
+[ "$count" -eq 2 ] || { echo "acquire: expected two pins for $target" >&2; exit 1; }
+
+printf '%s\n' "$pins" | while read -r name version sha256 url; do
+  directory="$root/$version"
+  mkdir -p "$directory"
+  if [ -x "$directory/$name" ]; then
+    kept=$(digest "$directory/$name")
+    [ "$kept" != "$sha256" ] || continue
+  fi
+  partial="$directory/.$name.$$"
+  trap 'rm -f "$partial"' EXIT
+  trap 'exit 1' INT TERM
+  curl --fail --silent --show-error --location --retry 3 --max-time 600 --output "$partial" "$url"
+  received=$(digest "$partial")
+  if [ "$received" != "$sha256" ]; then
+    echo "acquire: $url does not match its pinned SHA-256" >&2
+    exit 1
+  fi
+  chmod 755 "$partial"
+  mv "$partial" "$directory/$name"
+done
+printf '%s\n' "$pins" | { read -r _ version _ _; printf '%s\n' "$root/$version"; }

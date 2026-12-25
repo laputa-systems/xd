@@ -1,0 +1,34 @@
+[project]
+tools = []
+jobs = 2
+
+[project.env]
+XSH_MODULE_PATH = ""
+XSH_PREPARED_CACHE = "off"
+
+[profiles.dev]
+checks = ["runtime", "check", "lint", "test"]
+
+[checks.runtime]
+command = ["xsh", "dev/check-runtime.xsh"]
+level = "configuration"
+timeout = 30
+hint = "Run dev/acquire and put the directory it prints on PATH."
+
+[checks.check]
+needs = ["runtime"]
+command = ["xsht", "check", "."]
+level = "local"
+timeout = 60
+
+[checks.lint]
+needs = ["check"]
+command = ["xsht", "lint", "."]
+level = "local"
+timeout = 60
+
+[checks.test]
+needs = ["check"]
+command = ["xsht", "test"]
+level = "local"
+timeout = 600

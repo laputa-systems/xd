@@ -1,6 +1,6 @@
 # xd — durable execution in XSH
 
-Status: **D0–D3 authorized and in progress** (owner direction 2026-12-25). Tier 2. The generic runtime does not wait for usr or xfx; only consumer integration does. Production adoption needs separate owner approval. xd is an XSH-native, general-purpose durable execution substrate, not a second agent harness. The first production consumer is the usr fleet coordinator through xfx. No Pi, Roam, Node, Bun, TypeScript, Temporal service or external scheduler in the shipped dependency closure.
+Status: **D0–D3 implemented; the frozen cases are in `conformance/cases.json` and the way to check them in [qualification](qualification.md)** (owner direction 2026-12-25). D4 waits for Gate X, D5 for Gate U. Tier 2. The generic runtime does not wait for usr or xfx; only consumer integration does. Production adoption needs separate owner approval. xd is an XSH-native, general-purpose durable execution substrate, not a second agent harness. The first production consumer is the usr fleet coordinator through xfx. No Pi, Roam, Node, Bun, TypeScript, Temporal service or external scheduler in the shipped dependency closure.
 
 ## Sequencing and ownership
 
