@@ -41,6 +41,7 @@
       "tests/state.xsh::s_admission_is_once",
       "tests/state.xsh::s_an_uncommitted_turn_comes_back_unchanged",
       "tests/state.xsh::s_damage_after_a_crash_is_reported",
+      "tests/state.xsh::s_darwin_flush_is_full_fsync",
       "tests/state.xsh::s_every_writer_is_durable",
       "tests/state.xsh::s_files_that_are_no_store_are_refused_untouched",
       "tests/state.xsh::s_kind_versions_gate_who_runs_a_task",
