@@ -16,7 +16,7 @@
   {"name":"attempts have no bound","file":"xd/runtime.xsh","find":"} else if effect.attempt >= effect.attempts {","replace":"} else if false {"},
   {"name":"probes have no bound","file":"xd/runtime.xsh","find":"if reconcile and effect.probes >= PROBES {","replace":"if false {"},
   {"name":"a compensation is dropped as revoked","file":"xd/runtime.xsh","find":"row.cancelled == 1 and effect.cleanup == 0 }","replace":"row.cancelled == 1 }"},
-  {"name":"an effect key changes with each attempt","file":"xd/runtime.xsh","find":"#{updated.number}.{digest}\"","replace":"#{updated.number}.{digest}.{updated.attempt}\""},
+  {"name":"an effect key changes with each attempt","file":"xd/runtime.xsh","find":"#{updated.number}{suffix}\"","replace":"#{updated.number}{suffix}.{updated.attempt}\""},
   {"name":"cancelling skips grandchildren","file":"xd/runtime.xsh","find":"const LIVE_BELOW = \"id > ?1 || '/' AND id < ?1 || '0' AND phase <> 'done'\"","replace":"const LIVE_BELOW = \"owner = ?1 AND phase <> 'done'\""},
   {"name":"a cancelled owner runs before its children","file":"xd/runtime.xsh","find":"WHEN live > 0 THEN 'closing' ELSE 'ready' END\n    WHERE","replace":"ELSE 'ready' END\n    WHERE"},
   {"name":"a finished owner does not wait for its children","file":"xd/runtime.xsh","find":"  if live == 0 {\n    finish(db, row.id, now, seq)","replace":"  if live >= 0 {\n    finish(db, row.id, now, seq)"},
@@ -57,10 +57,12 @@
   {"name":"a visitor locks a store that does not exist","file":"xd/gate.xsh","find":"  return Err(model.XdError.Invalid(f\"{path} does not exist\")) unless path.exists()\n","replace":""},
   {"name":"a cancelled task waits for a reconciliation that died","file":"xd/runtime.xsh","find":"let ticket = \"(SELECT ticket FROM","replace":"let ticket = \"(SELECT probes FROM"},
   {"name":"a backup replaces the files of others","file":"xd/runtime.xsh","find":"  return Err(model.XdError.Invalid(f\"{partial} exists\")) when partial.exists()\n","replace":"  partial.remove()\n"},
-  {"name":"a restored store reuses a key for another request","file":"xd/runtime.xsh","find":"#{updated.number}.{digest}\"","replace":"#{updated.number}\""},
+  {"name":"a restored store reuses a key for another request","file":"xd/runtime.xsh","find":"#{updated.number}{suffix}\"","replace":"#{updated.number}\""},
   {"name":"a backup looks like the original","file":"xd/runtime.xsh","find":"UPDATE store SET restored = 1","replace":"UPDATE store SET restored = 0"},
   {"name":"a restored store repeats a once effect","file":"xd/runtime.xsh","find":"CASE restored WHEN 0 THEN 'pending' ELSE 'doubt' END","replace":"'pending'"},
   {"name":"a restored store starts what waited in the backup","file":"xd/runtime.xsh","find":"if before.restored == 1 {","replace":"if false {"},
   {"name":"a restored owner has a fence the original used","file":"xd/runtime.xsh","find":"max(generation + 1, ?)","replace":"max(generation + 1, ? * 0)"},
-  {"name":"an older schema is taken as it is","file":"xd/runtime.xsh","find":"if version < SCHEMA.len() {","replace":"if version < 1 {"}
+  {"name":"an older schema is taken as it is","file":"xd/runtime.xsh","find":"if version < SCHEMA.len() {","replace":"if version < 1 {"},
+  {"name":"cancelling in an unopened backup drops an effect","file":"xd/runtime.xsh","find":"CASE restored WHEN 1 THEN 'doubt' ELSE 'dropped' END","replace":"'dropped'"},
+  {"name":"an upgrade changes the keys of open effects","file":"xd/runtime.xsh","find":"if digest == null { \"\" }","replace":"if digest == null { \".\" }"}
 ]

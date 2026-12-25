@@ -402,12 +402,20 @@ test s_a_store_of_an_older_schema_is_migrated { |ctx|
   let _ = old.execute("INSERT INTO store VALUES (1, 'id', 7, 1, 3, 0, 1)")?
   let _ = old.execute("""INSERT INTO task (id, name, kind, version, input, phase, wake, turn, admitted_at)
     VALUES ('a', 'a', 't', 1, '5', 'ready', '{"cause":"began","names":[]}', 3, 0)""")?
+  let _ = old.execute("""INSERT INTO task (id, name, kind, version, input, phase, due, turn, effects, admitted_at)
+    VALUES ('b', 'b', 't', 1, 'null', 'performing', 0, 2, 1, 0)""")?
+  let _ = old.execute("INSERT INTO effect (task, number, operation, payload, policy, attempts, delay, state, attempt, cleanup) VALUES ('b', 1, 'op', '1', 'once', 3, 0, 'doubt', 1, 0)")?
+  let _ = old.execute("UPDATE store SET live = 2")?
   old.close()
   assert lab.refusal(try { runtime.connect(path)? }) == "invalid", "a visitor migrated the store"
   let owner = runtime.open(path, [lab.KIND])?
   assert owner.identity == "id" and owner.generation == 8
   assert owner.db.query("PRAGMA user_version")?.rows[0][0] == runtime.SCHEMA.len()
+  invariants.hold(owner.db)
+  let open = lab.probe(owner, 0)?
+  assert open.key == "id/b#1", "the migration changed the key of an effect that a service may know"
+  let _ = runtime.settle(owner, open, .Applied(1), 0)?
   assert lab.turn(owner, 0)?.input == 5
   let _ = lab.go(owner, .Perform(1, drive.request("op", null, .Once)), 0)?
-  assert lab.perform(owner, 0)?.attempt == 1
+  assert lab.turn(owner, 0)?.id == "b"
 }

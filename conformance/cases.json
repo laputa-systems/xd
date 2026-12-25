@@ -123,6 +123,7 @@
       "tests/consumers.xsh::c_campaign_survives_every_boundary",
       "tests/consumers.xsh::c_coordinator_survives_every_boundary",
       "tests/consumers.xsh::c_provisioning_survives_every_boundary",
+      "tests/effects.xsh::f_a_cancellation_in_an_unopened_backup_assumes_nothing",
       "tests/effects.xsh::f_a_cancellation_just_before_the_start_wins",
       "tests/effects.xsh::f_a_cancelled_doubt_is_reconciled_and_not_repeated",
       "tests/effects.xsh::f_a_cancelled_task_can_compensate",

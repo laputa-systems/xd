@@ -74,7 +74,10 @@ export const SCHEMA = [
     ) STRICT, WITHOUT ROWID""",
     "CREATE INDEX effect_unknown ON effect (task, number) WHERE state = 'unknown'",
   ],
-  ["ALTER TABLE store ADD COLUMN restored INTEGER NOT NULL DEFAULT 0 CHECK (restored IN (0, 1, 2))"],
+  [
+    "ALTER TABLE store ADD COLUMN restored INTEGER NOT NULL DEFAULT 0 CHECK (restored IN (0, 1, 2))",
+    "ALTER TABLE effect ADD COLUMN digest TEXT",
+  ],
 ]
 
 ## Where an effect stands. `InDoubt` will be retried or reconciled, `Unknown` waits for `resolve`, and
@@ -131,10 +134,11 @@ export type Row = {
 }
 
 ## A stored effect. An open effect has a `ticket` from the start of a turn until its answer
-## or the next owner. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
+## or the next owner. `digest` belongs to its key and is null in effects older than the second schema. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
 export type EffectRow = {
   task: Str, number: Int, operation: Str, payload: Str, policy: model.Policy, attempts: Int, delay: Int,
   state: EffectState, attempt: Int, probes: Int, ticket: Int, cleanup: Int, result: Str?, note: Str?,
+  digest: Str?,
 }
 
 type Cell = Union[Int, Float, Str, Bytes, Bool]?
@@ -416,7 +420,7 @@ export proc ephemeral(kinds: List[Kind]) -> Result[Owner, Error] {
 }
 
 ## Copy a store, live or not, into a new private file. Whoever opens the copy restores it: effects that the
-## original may have done since are in doubt there, and its fence is above any that the original used.
+## original may have done since are in doubt there, and its fence is above those of the original.
 export proc backup(db: SqliteDb, target: Path) -> Result[Unit, Error] {
   return Err(model.XdError.Invalid(f"{target} exists")) when target.exists()
   let partial = fp"{target}.partial"
@@ -447,11 +451,12 @@ pure reason(cause: model.Cause, names: List[Str] = []) -> Result[Str, Error] {
 }
 
 # Mark the live tasks below `id`, and `id` itself when `whole`, as cancelled. An effect that has not
-# started never will; one in doubt is reconciled before its task hears of the cancellation.
+# started never will, except in a backup that nobody has opened: the original may have started it. One in doubt is reconciled before its task hears of the cancellation.
 proc cancel_tree(db: SqliteDb, id: Str, whole: Bool, why: Str, seq: Int) {
   let scope = if whole { f"(id = ?1 AND phase <> 'done' OR {LIVE_BELOW})" } else { f"({LIVE_BELOW})" }
   let mine = f"SELECT id FROM task WHERE {scope} AND cancelled = 0 AND phase = 'performing'"
-  let _ = change(db, f"UPDATE effect SET state = 'dropped', note = 'cancelled' WHERE state = 'pending' AND task IN ({mine})", [id])?
+  let _ = change(db, f"""UPDATE effect SET state = CASE restored WHEN 1 THEN 'doubt' ELSE 'dropped' END, note = 'cancelled'
+    FROM store WHERE state = 'pending' AND task IN ({mine})""", [id])?
   let _ = change(db, f"UPDATE effect SET state = 'doubt', probes = 0 WHERE state = 'unknown' AND task IN ({mine})", [id])?
   let current_state = "(SELECT state FROM effect WHERE effect.task = task.id AND number = task.effects)"
   let ticket = "(SELECT ticket FROM effect WHERE effect.task = task.id AND number = task.effects)"
@@ -756,9 +761,10 @@ proc start(owner: Owner, task: Str, now: Int) -> Result[Turn?, Error] {
   }, [seq, task, effect.number])?.require(List[EffectRow])?[0]
   let _ = change(db, "UPDATE task SET due = NULL, turn = ? WHERE id = ?", [seq, task])?
   db.commit()
-  let digest = hash.sha256(bytes.from_text(f"{updated.operation}\n{updated.payload}")).hex()
+  let digest = updated.digest
+  let suffix = if digest == null { "" } else { f".{digest}" }
   let shown = Effect(
-    task:, number: updated.number, key: f"{owner.identity}/{task}#{updated.number}.{digest}", operation: updated.operation,
+    task:, number: updated.number, key: f"{owner.identity}/{task}#{updated.number}{suffix}", operation: updated.operation,
     payload: json.decode(updated.payload)?, attempt: updated.attempt, probe: updated.probes, fence: owner.generation,
     ticket: updated.ticket, note: updated.note,
   )
@@ -838,9 +844,11 @@ proc apply(db: SqliteDb, row: Row, planned: model.Next, added: List[model.Child]
   if used != null { let _ = change(db, "UPDATE signal SET state = 'consumed' WHERE task = ? AND key = ?", [row.id, used])? }
   let request = planned.request
   if request != null {
-    let _ = change(db, """INSERT INTO effect (task, number, operation, payload, policy, attempts, delay, cleanup, state, note)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, CASE restored WHEN 0 THEN 'pending' ELSE 'doubt' END, CASE restored WHEN 0 THEN NULL ELSE ? END FROM store""",
-      [row.id, row.effects + 1, request.operation, model.encode(request.payload)?, f"{request.policy}", request.attempts, request.delay, row.cancelled, RESTORED])?
+    let payload = model.encode(request.payload)?
+    let digest = hash.sha256(bytes.from_text(f"{request.operation}\n{payload}")).hex()
+    let _ = change(db, """INSERT INTO effect (task, number, operation, payload, policy, attempts, delay, cleanup, digest, state, note)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE restored WHEN 0 THEN 'pending' ELSE 'doubt' END, CASE restored WHEN 0 THEN NULL ELSE ? END FROM store""",
+      [row.id, row.effects + 1, request.operation, payload, f"{request.policy}", request.attempts, request.delay, row.cancelled, digest, RESTORED])?
   }
   let _ = change(db, """UPDATE task SET phase = ?, checkpoint = ?, parked = ?, wake = ?, due = ?, turn = ?,
     version = (SELECT current FROM temp.kind WHERE name = task.kind), effects = effects + ?, restarts = 0,

@@ -109,8 +109,12 @@ disk, given a local filesystem and a disk that keeps what it acknowledged. Netwo
 **Backups.** `backup` marks its copy, and opening the copy restores it. The original may have gone on after the backup, so a
 restored store trusts nothing about effects that it does not know to have ended. Each of them, and each new one, begins in
 doubt: `Keyed` and `Repeatable` effects run, a `Once` effect is reconciled first, and cancelling reconciles instead of
-assuming that nothing happened. The store keeps its identity, so a service recognises a request it has already seen. Its
-fence jumps to the wall clock in milliseconds, above every owner of the original. This lasts as long as the store does.
+assuming that nothing happened. The store keeps its identity, so a service recognises a request that the same task makes again at the same place in its
+history. If signals now arrive in another order, the task may ask for the same thing under another number and so another
+key. Where that matters, put a name of your own, such as an invoice number, into the payload and reconcile by it.
+
+The fence jumps to the wall clock in milliseconds, above the owners of an original that was never restored itself or whose
+clock was right when it was. All this lasts as long as the store does.
 
 Signals, tasks and cancellations that arrived after the backup are gone; send them again. Never run the original beside
 the copy. A copy made by other means, such as `cp` or a disk snapshot, has no mark and gets none of this: use `backup`.

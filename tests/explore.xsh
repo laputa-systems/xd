@@ -184,9 +184,10 @@ test explore_every_small_state {
 }
 
 # One random history in which effects overlap and visitors come between a turn and its answer. With a file, some
-# events end the owner while it holds turns.
+# events end the owner while it holds turns, and some of those go on from a backup.
 proc juggle(first: Int, events: Int, file: Path?) -> Result[Int] {
   var owner = if file == null { runtime.ephemeral(explore.KINDS)? } else { runtime.open(file, explore.KINDS)? }
+  var place = file ?? p""
   var stops = 0
   var world = reference.empty()
   var held: List[runtime.Effect] = []
@@ -235,9 +236,18 @@ proc juggle(first: Int, events: Int, file: Path?) -> Result[Int] {
       9 => {
         if file != null and stops < 4 {
           stops += 1
-          drive.kill(owner)
-          owner = runtime.open(file, explore.KINDS)?
-          world = reference.reopened(world)
+          if pick(detail, 3) == 0 {
+            let copy = fp"{file}.{index}"
+            runtime.backup(owner.db, copy)
+            drive.kill(owner)
+            place = copy
+            owner = runtime.open(place, explore.KINDS)?
+            world = reference.restored(world)
+          } else {
+            drive.kill(owner)
+            owner = runtime.open(place, explore.KINDS)?
+            world = reference.reopened(world)
+          }
           for effect in held {
             assert lab.refusal(try { runtime.settle(owner, effect, .Applied(9), now)? }) == "stale", f"{label}: a dead owner's turn was settled"
           }

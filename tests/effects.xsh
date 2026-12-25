@@ -370,3 +370,18 @@ test f_an_effect_that_waits_in_a_backup_is_in_doubt { |ctx|
   assert again.generation == copy.generation + 1
   assert lab.perform(origin, 0)?.attempt == 1, "the backup changed the original"
 }
+
+test f_a_cancellation_in_an_unopened_backup_assumes_nothing { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let origin = runtime.open(dir / "s.xd", [lab.KIND])?
+  let _ = runtime.submit(origin.db, lab.task("a"), 0)?
+  let _ = lab.go(origin, .Perform(1, drive.request("op", null, .Once)), 0)?
+  runtime.backup(origin.db, dir / "b.xd")
+  let visitor = runtime.connect(dir / "b.xd")?
+  assert runtime.cancel(visitor, "a", "stop")? == .Marked
+  visitor.close()
+  let copy = runtime.open(dir / "b.xd", [lab.KIND])?
+  invariants.hold(copy.db)
+  let _ = settle(copy, lab.probe(copy, 0)?, .Applied(1), 0)?
+  assert lab.stopping(copy, 0)?.wake == model.Settled(.Applied(1))
+}
