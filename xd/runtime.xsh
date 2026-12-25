@@ -169,8 +169,6 @@ pure text_cell(value: Str?) -> Cell { if value == null { null } else { value } }
 
 pure int_cell(value: Int?) -> Cell { if value == null { null } else { value } }
 
-pure wire(value: Any) -> Result[Str, Error] { json.decode(json.encode(value)?)?.require() }
-
 # --- Reading ----------------------------------------------------------------------------------------------
 
 ## The stored row of one task, or null.
@@ -714,7 +712,7 @@ proc doubtful(db: SqliteDb, row: Row, effect: EffectRow, note: Str, seq: Int) {
 proc decide(db: SqliteDb, row: Row, outcome: model.Outcome, now: Int, seq: Int) {
   let _ = change(db, """UPDATE task SET phase = 'closing', verdict = ?, value = ?, checkpoint = NULL, parked = NULL,
     wake = NULL, due = NULL, revision = revision + 1 WHERE id = ?""",
-    [wire(outcome.verdict)?, model.encode(outcome.value)?, row.id])?
+    [f"{outcome.verdict}", model.encode(outcome.value)?, row.id])?
   let live = must(db, row.id)?.live
   if live == 0 {
     finish(db, row.id, now, seq)
@@ -772,12 +770,12 @@ proc apply(db: SqliteDb, row: Row, planned: model.Next, added: List[model.Child]
   let request = planned.request
   if request != null {
     let _ = change(db, "INSERT INTO effect (task, number, operation, payload, policy, attempts, delay, cleanup, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
-      [row.id, row.effects + 1, request.operation, model.encode(request.payload)?, wire(request.policy)?, request.attempts, request.delay, row.cancelled])?
+      [row.id, row.effects + 1, request.operation, model.encode(request.payload)?, f"{request.policy}", request.attempts, request.delay, row.cancelled])?
   }
   let _ = change(db, """UPDATE task SET phase = ?, checkpoint = ?, parked = ?, wake = ?, due = ?, turn = ?,
     version = (SELECT current FROM temp.kind WHERE name = task.kind), effects = effects + ?, restarts = 0,
     revision = revision + 1 WHERE id = ?""",
-    [wire(planned.phase)?, text_cell(planned.checkpoint), if planned.parked == null { null } else { json.encode(planned.parked)? },
+    [f"{planned.phase}", text_cell(planned.checkpoint), if planned.parked == null { null } else { json.encode(planned.parked)? },
      if planned.wake == null { null } else { json.encode(planned.wake)? }, if request != null { now } else { int_cell(planned.due) }, seq,
      if request != null { 1 } else { 0 }, row.id])?
   let parked = planned.parked

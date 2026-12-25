@@ -71,7 +71,7 @@ proc wander(first: Int, events: Int, file: Path?) -> Result[Int] {
       2 | 3 | 4 => {
         let key = KEYS[pick(advance(detail), 2)]
         let told = reference.tell(world, task, key, now)
-        let answer: Str = json.decode(json.encode(runtime.signal(owner.db, task, key, null, now)?)?)?.require()?
+        let answer = f"{runtime.signal(owner.db, task, key, null, now)?}"
         assert answer == told.answer, f"{label}: signal {task} {key} answered {answer}, not {told.answer}"
         world = told.world
       }
