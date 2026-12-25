@@ -17,7 +17,7 @@ export const DEPTH = 16
 ## Most children one task can have, finished ones included.
 export const CHILDREN = 1024
 
-## Most signals one task can hold.
+## Most signals one task can hold before it waits for them.
 export const SIGNALS = 256
 
 ## Where a task stands. `Closing` holds a decided outcome, or a cancellation, until the children end.
@@ -157,6 +157,7 @@ pure spawn_refusal(facts: Facts, added: List[Child]) -> Str? {
   for child in added {
     if !name_ok(child.name) or !name_ok(child.kind) or child.version < 1 { return "a child needs a valid name, kind and version" }
     return f"child {child.name} already exists" when child.name in facts.children
+    if let Err(failure) = encode(child.input) { return f"child {child.name}: {failure.message}" }
   }
   return "two children share a name" unless distinct([c.name for c in added])
   null
@@ -207,6 +208,7 @@ export pure transition(facts: Facts, step: Step) -> Result[Next, Error] {
     Join(state, names, policy) => {
       return refuse("a cancelled task cannot join") when facts.cancelled
       if names.is_empty() or !distinct(names) { return refuse("a join needs distinct children") }
+      return refuse("a join needs valid names") unless names |> all(name_ok)
       let fresh = [c.name for c in step.children]
       let verdicts: List[Verdict?] = collect {
         for name in names {

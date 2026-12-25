@@ -34,8 +34,8 @@ are until an owner that knows them comes.
 - Cancelling marks the whole subtree in one transaction. Tasks then run once more, children first, to clean up. A
   cancelled task cannot sleep, wait or create children, but it can perform effects to compensate.
 - A task joins only its own children, so waits cannot form a cycle.
-- A step that breaks a rule, or changes nothing, faults its task. So does a task that was ready at five crashes in a
-  row without a commit in between: it probably causes them.
+- A step that breaks a rule, or changes nothing, faults its task. So does a task that has been handed out again after
+  five unclean stops and still has not committed: it probably causes them.
 
 ## Signals and time
 
@@ -44,13 +44,20 @@ ends at most one wait, which makes a repeated delivery harmless and the order of
 another value answers `conflict`. A deadline that passes closes the keys it waited for, so a wait ends exactly one way.
 
 Deadlines are wall-clock milliseconds and every call takes the clock as an argument. A clock that steps back delays a
-wake; it never takes one back. Deadlines that passed while nothing ran are due at once.
+wake; it never takes one back. Deadlines that passed while nothing ran are due at once. An owner that waits for a deadline
+looks at the clock at least once a minute, so a clock that steps forward, or a host that was suspended, delays a wake by
+no more than that. An owner that waits only for visitors does not wake at all.
+
+Used keys stay with their task until it ends, so that a late duplicate is recognised. A task that should run for years and
+use a new key each time grows without a bound; let it finish and submit its successor.
 
 An idle owner sleeps in `poll` on a socket. A visitor locks `STORE.gate`, connects to `STORE.wake`, commits and leaves.
 The kernel closes the connection and drops the lock if the visitor dies. The connection stays queued until the owner takes
 it, and the owner takes connections only while it holds the lock itself. By then every visitor that knocked has
 committed or died, so the owner's next look sees each commit and no knock is used up early.
-The socket path is limited to about a hundred bytes, and so is the store's.
+
+A visitor can also commit while the owner is inside `next`. So every transaction reads again what it acts on: an effect
+starts only if it is still wanted, and a step commits only on the revision it was decided on.
 
 ## Effects
 
@@ -72,12 +79,12 @@ An owner that dies during an attempt leaves it in doubt. What happens to a doubt
 | `Keyed` | The other side recognises `effect.key` | It runs again with the same key |
 | `Once` | None | `Reconcile`. It runs again only if that finds that it did not happen |
 
-The last attempt is reconciled whatever the policy. A reconciliation that ends in doubt, or five that never end, leave
-the effect `unknown`: the task waits, `unresolved` lists it, and `resolve` records what a person or a program found out.
+The last attempt is reconciled whatever the policy. One reconciliation runs at a time and may take as long as it needs. One
+that ends in doubt, or five whose owner died, leave the effect `unknown`: the task waits, `unresolved` lists it, and `resolve` records what a person or a program found out.
 Time never decides it.
 
 `effect.key` is the store's random identity, the task and the effect's number. It is the same for every attempt and
-never used twice. `effect.fence` grows with every owner; a service that keeps the highest one it saw can refuse a stale owner.
+never used twice, except after a restore. `effect.fence` grows with every owner; a service that keeps the highest one it saw can refuse a stale owner.
 
 Cancelling revokes an effect that has not started, waits for one in flight, and reconciles one in doubt. If the doubt
 stays, the cancelled task is told so instead of waiting.
@@ -99,6 +106,13 @@ turns before it settles the first. Ready tasks and due effects are handed out in
 SQLite with a write-ahead log, `synchronous = FULL`, and full device flushes on macOS. A call that returned is on the
 disk, given a local filesystem and a disk that keeps what it acknowledged. Network filesystems are not supported.
 
+**Restoring a backup** turns a store back to an earlier time and keeps its identity. It asks again for every effect that
+came after the backup, under the same keys, and a key can then stand for another operation. Before a restored store runs,
+compare it with what the outside world has recorded.
+
+xd runs on Linux (x86-64 and arm64) and macOS (arm64), where the pinned XSH has releases. It handles no signals: a stop by
+SIGTERM is a crash, and a crash loses nothing that was acknowledged.
+
 After an unclean stop the file is checked before use and refused if damaged. Files of other programs, newer schemas and
 files that others can read are refused untouched. Only an owner migrates a schema.
 
@@ -106,12 +120,15 @@ Checkpoints, inputs, signals and results are stored as plain JSON. **Do not put 
 
 | Limit | Value |
 | --- | --- |
-| Encoded value | 64 KiB |
+| Encoded value or note | 64 KiB |
 | Name | 64 bytes |
 | Tree | 16 levels, 1024 children each |
-| Signals of one task | 256 |
+| Signals of one task that it has not waited for | 256 |
 | Live tasks before `submit` refuses | 100,000 |
 | Attempts of one effect | 100 |
 
-Ended tasks stay as receipts. `prune` deletes everything below an ended root and keeps the root, whose name must never be
+A value over the limit is refused. If it is the result of an effect, the turn stays open and the owner settles it again with
+a reference. A task that joins all its children gets their results in one value, at most 64 MiB.
+
+Ended tasks stay as receipts. Opening a store reads every task and effect, so its time grows with them. `prune` deletes everything below an ended root and keeps the root, whose name must never be
 admitted again.

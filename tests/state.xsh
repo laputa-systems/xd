@@ -344,3 +344,41 @@ test s_a_backup_of_a_live_store_opens { |ctx|
   assert lab.turn(copy, 0)?.checkpoint == 1
   invariants.hold(copy.db)
 }
+
+test s_a_family_with_large_results_ends { |ctx|
+  let owner = lab.one()?
+  let names = [f"c{n}" for n in range(300)]
+  let children = [lab.task(name) for name in names]
+  let _ = lab.go(owner, .Join(1, names, .AllOf), 0, children:)?
+  let large = lab.text(65000)
+  for _ in names { assert runtime.commit(owner, lab.turn(owner, 0)?, drive.done(large), 0)? is .Committed(_) }
+  if let .Joined(ended) = lab.turn(owner, 0)?.wake {
+    assert ended.len() == 300 and ended[299].outcome.value == large
+  } else {
+    fail "the owner did not see its children end"
+  }
+  assert runtime.list(owner.db, limit: 1000, finished: true)?.len() == 301
+  let _ = lab.go(owner, .Finish(model.Outcome(verdict: .Completed, value: 1)), 0)?
+}
+
+test s_a_full_inbox_does_not_block_its_task { |ctx|
+  let owner = lab.one()?
+  let large = lab.text(model.VALUE_BYTES - 2)
+  for n in range(model.SIGNALS) { assert runtime.signal(owner.db, "a", f"k{n}", large, 0)? == .Delivered }
+  let _ = lab.go(owner, .Await(1, ["k255"], null), 0)?
+  assert lab.turn(owner, 0)?.wake == model.Signalled("k255", large)
+}
+
+test s_oversized_children_and_names_fault_the_task { |ctx|
+  let large = lab.text(model.VALUE_BYTES)
+  for step in [
+    model.Step(children: [drive.child("x", "t", large)], move: .Advance(1)),
+    drive.just(.Join(1, [large], .AllOf)),
+    drive.just(.Await(1, [large], null)),
+  ] {
+    let owner = lab.one()?
+    assert runtime.commit(owner, lab.turn(owner, 0)?, step, 0)? is .Broke(_, _)
+    invariants.hold(owner.db)
+    assert lab.row(owner, "a")?.verdict == .Faulted
+  }
+}

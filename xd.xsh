@@ -30,11 +30,19 @@ proc finding(kind: Str, text: Str) -> Result[model.Finding] {
   }
 }
 
+proc print_tasks(db: SqliteDb, finished: Bool) {
+  var rows = runtime.list(db, finished:)?
+  while !rows.is_empty() {
+    for row in rows { print (json.encode(row)?) }
+    rows = runtime.list(db, after: rows[-1].id, finished:)?
+  }
+}
+
 proc perform(db: SqliteDb, words: List[Str]) -> Result[Int] {
   let now = time.now()
   match words {
-    ["list"] => { for row in runtime.list(db, limit: 10000)? { print (json.encode(row)?) } }
-    ["list", "--all"] => { for row in runtime.list(db, limit: 10000, finished: true)? { print (json.encode(row)?) } }
+    ["list"] => { print_tasks(db, false) }
+    ["list", "--all"] => { print_tasks(db, true) }
     ["show", task] => {
       let row = runtime.inspect(db, task)?
       if row == null {

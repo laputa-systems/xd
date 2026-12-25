@@ -285,3 +285,46 @@ test e_a_park_ends_at_its_deadline { |ctx|
   assert spent >= 195 and spent < 5000, f"slept {spent} ms"
   gate.park(at.door, 900, 1000)
 }
+
+test e_used_keys_do_not_fill_the_inbox { |ctx|
+  let owner = lab.one()?
+  for n in range(model.SIGNALS) {
+    let _ = lab.go(owner, .Await(n, [f"k{n}"], n), n)?
+    let _ = lab.turn(owner, n)?
+  }
+  let _ = lab.go(owner, .Await("last", ["wanted"], null), 1000)?
+  for n in range(model.SIGNALS) { assert runtime.signal(owner.db, "a", f"early{n}", n, 1000)? == .Delivered }
+  assert runtime.signal(owner.db, "a", "more", 1, 1000)? == .Crowded
+  assert runtime.signal(owner.db, "a", "wanted", 1, 1000)? == .Delivered
+}
+
+test e_a_far_deadline_does_not_stop_the_owner { |ctx|
+  let at = rests("far")?
+  defer at.path.parent().remove()
+  for due in [2592000000, 253402300799000, 9223372036854775807] {
+    # A visitor that has left makes each park return at once.
+    gate.leave(gate.enter(at.path)?)
+    gate.park(at.door, due, 0)
+  }
+  gate.shut(at.door)
+}
+
+test e_a_store_path_can_be_long { |ctx|
+  let dir = test.temp_dir(ctx)? / lab.text(120)
+  dir.mkdir()
+  let path = dir / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  let door = gate.listen(path)?
+  let guest = gate.enter(path)?
+  assert guest.notice != null, "the visitor did not reach the owner"
+  gate.leave(guest)
+  gate.park(door, null, 0)
+  gate.shut(door)
+  runtime.close(owner)
+}
+
+test e_a_wrong_path_is_left_alone { |ctx|
+  let dir = test.temp_dir(ctx)?
+  assert lab.refusal(try { gate.enter(dir / "absent")? }) == "invalid"
+  assert !(dir / "absent.gate").exists()?
+}

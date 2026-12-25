@@ -33,6 +33,15 @@ proc charge(effect: runtime.Effect) -> Result[model.Finding, Error] {
   Ok(.Applied("receipt"))
 }
 
+# A visitor may have cancelled the task since `next` returned it. Then `next` has something newer to say.
+proc answer(owner: runtime.Owner, view: runtime.View, step: model.Step, now: Int) -> Result[Unit, Error] {
+  match runtime.commit(owner, view, step, now) {
+    Ok(_) => Ok(())
+    Err(model.XdError.Stale {..}) => Ok(())
+    Err(failure) => Err(failure)
+  }
+}
+
 cli main(store: Path, name: Str) {
   let owner = runtime.open(store, KINDS)?
   let door = gate.listen(store)?
@@ -40,10 +49,10 @@ cli main(store: Path, name: Str) {
   while true {
     let now = time.now()
     match runtime.next(owner, now)? {
-      runtime.Advance(view) => { let _ = runtime.commit(owner, view, decide(view, now), now)? }
+      runtime.Advance(view) => { answer(owner, view, decide(view, now), now) }
       runtime.Cancel(view) => {
         let step = model.Step(children: [], move: ended(.Cancelled, view.cancel_reason))
-        let _ = runtime.commit(owner, view, step, now)?
+        answer(owner, view, step, now)
       }
       runtime.Perform(effect) => { let _ = runtime.settle(owner, effect, charge(effect)?, now)? }
       runtime.Reconcile(effect) => { let _ = runtime.settle(owner, effect, .Doubt("ask the payment service"), now)? }

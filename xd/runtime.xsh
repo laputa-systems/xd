@@ -20,7 +20,7 @@ export const APPLICATION = 2019836004
 ## Live tasks above which `submit` refuses new roots.
 export const CAPACITY = 100000
 
-## Crashes in a row, without a commit in between, after which a task faults.
+## Unclean stops that a ready task may see without committing. At the next one it faults.
 export const RESTARTS = 5
 
 ## Reconciliations of one doubt before it waits for `resolve`.
@@ -66,9 +66,10 @@ export const SCHEMA = [
       attempts INTEGER NOT NULL CHECK (attempts > 0), delay INTEGER NOT NULL,
       state TEXT NOT NULL CHECK (state IN ('pending', 'started', 'doubt', 'unknown', 'applied', 'rejected', 'dropped', 'uncertain')),
       attempt INTEGER NOT NULL DEFAULT 0, probes INTEGER NOT NULL DEFAULT 0,
-      generation INTEGER NOT NULL DEFAULT 0, cleanup INTEGER NOT NULL CHECK (cleanup IN (0, 1)), result TEXT, note TEXT,
+      ticket INTEGER NOT NULL DEFAULT 0, cleanup INTEGER NOT NULL CHECK (cleanup IN (0, 1)), result TEXT, note TEXT,
       PRIMARY KEY (task, number), CHECK ((state = 'applied') = (result IS NOT NULL))
     ) STRICT, WITHOUT ROWID""",
+    "CREATE INDEX effect_unknown ON effect (task, number) WHERE state = 'unknown'",
   ],
 ]
 
@@ -92,9 +93,11 @@ export type View = {
 }
 
 ## An effect to perform or to reconcile. `key` never changes across attempts and never repeats in or
-## between stores; `fence` grows with each owner. `note` says why an earlier attempt is in doubt.
+## between stores; `fence` grows with each owner. `note` says why an earlier attempt is in doubt, and
+## `ticket` names this turn alone.
 export type Effect = {
-  task: Str, number: Int, key: Str, operation: Str, payload: Any, attempt: Int, probe: Int, fence: Int, note: Str?,
+  task: Str, number: Int, key: Str, operation: Str, payload: Any, attempt: Int, probe: Int, fence: Int, ticket: Int,
+  note: Str?,
 }
 
 ## What the owner has to do now. `Idle` carries the next deadline, or null when only an outside call can
@@ -126,13 +129,15 @@ export type Row = {
 ## A stored effect. `cleanup` marks one that a cancelled task asked for; the cancellation does not revoke it.
 export type EffectRow = {
   task: Str, number: Int, operation: Str, payload: Str, policy: model.Policy, attempts: Int, delay: Int,
-  state: EffectState, attempt: Int, probes: Int, generation: Int, cleanup: Int, result: Str?, note: Str?,
+  state: EffectState, attempt: Int, probes: Int, ticket: Int, cleanup: Int, result: Str?, note: Str?,
 }
 
 type Cell = Union[Int, Float, Str, Bytes, Bool]?
 type StoreRow = {identity: Str, generation: Int, clean: Int, seq: Int, suspect: Int, live: Int}
 type SignalRow = {key: Str, state: model.SignalState, value: Str?}
-type ChildRow = {name: Str, phase: model.Phase, verdict: model.Verdict?, value: Str?}
+type KeyRow = {key: Str, state: model.SignalState}
+type ChildRow = {name: Str, phase: model.Phase, verdict: model.Verdict?}
+type EffectName = {task: Str, number: Int}
 type Candidate = {id: Str, turn: Int}
 
 const LIVE_BELOW = "id > ?1 || '/' AND id < ?1 || '0' AND phase <> 'done'"
@@ -179,17 +184,35 @@ export proc inspect(db: SqliteDb, id: Str) -> Result[Row?, Error] {
 
 ## Up to `limit` tasks after `after` in identity order, live ones only unless `finished`.
 export proc list(db: SqliteDb, after = "", limit = 100, finished = false) -> Result[List[Row], Error] {
-  sqlite.rows(db, "SELECT * FROM task WHERE id > ? AND (? OR phase <> 'done') ORDER BY id LIMIT ?", [after, finished, limit])?.require()
+  let ids = db.query("SELECT id FROM task WHERE id > ? AND (? OR phase <> 'done') ORDER BY id LIMIT ?", [after, finished, limit])?.rows
+  let found: List[Row] = collect {
+    for cells in ids {
+      let row = inspect(db, cells[0].require()?)?
+      yield row when row != null
+    }
+  }
+  Ok(found)
 }
 
 ## Every effect of a task, oldest first.
 export proc effects(db: SqliteDb, task: Str) -> Result[List[EffectRow], Error] {
-  sqlite.rows(db, "SELECT * FROM effect WHERE task = ? ORDER BY number", [task])?.require()
+  effect_rows(db, "SELECT task, number FROM effect WHERE task = ? ORDER BY number", [task])
 }
 
 ## Effects whose outcome only `resolve` can settle.
 export proc unresolved(db: SqliteDb) -> Result[List[EffectRow], Error] {
-  sqlite.rows(db, "SELECT * FROM effect WHERE state = 'unknown' ORDER BY task, number")?.require()
+  effect_rows(db, "SELECT task, number FROM effect WHERE state = 'unknown' ORDER BY task, number", [])
+}
+
+# SQLite results are limited to 16 MiB, so rows that hold values are read one at a time.
+proc effect_rows(db: SqliteDb, names: Str, params: List[Cell]) -> Result[List[EffectRow], Error] {
+  let found: List[EffectRow] = collect {
+    for name in sqlite.rows(db, names, params)?.require(List[EffectName])? {
+      let row = effect_row(db, name.task, name.number)?
+      yield row when row != null
+    }
+  }
+  Ok(found)
 }
 
 proc must(db: SqliteDb, id: Str) -> Result[Row, Error] {
@@ -204,7 +227,7 @@ proc effect_row(db: SqliteDb, task: Str, number: Int) -> Result[EffectRow?, Erro
 }
 
 proc children_of(db: SqliteDb, id: Str) -> Result[List[ChildRow], Error] {
-  sqlite.rows(db, "SELECT name, phase, verdict, value FROM task WHERE owner = ? ORDER BY name", [id])?.require()
+  sqlite.rows(db, "SELECT name, phase, verdict FROM task WHERE owner = ? ORDER BY name", [id])?.require()
 }
 
 pure outcome_of(verdict: model.Verdict?, value: Str?) -> Result[model.Outcome, Error] {
@@ -235,13 +258,12 @@ proc wake_of(db: SqliteDb, row: Row) -> Result[model.Wake, Error] {
       Ok(.Signalled(key, json.decode(found[0].value ?? "null")?))
     }
     model.Children => {
-      let all = children_of(db, row.id)?
-      var ended: List[model.Ended] = [
-        model.Ended(name:, outcome: outcome_of(child.verdict, child.value)?)
-        for name in stored.names
-        for child in all
-        if child.name == name and child.phase == .Done
-      ]
+      let ended: List[model.Ended] = collect {
+        for name in stored.names {
+          let child = must(db, f"{row.id}/{name}")?
+          if child.phase == .Done { yield model.Ended(name:, outcome: outcome_of(child.verdict, child.value)?) }
+        }
+      }
       Ok(.Joined(ended))
     }
     model.Effect => {
@@ -354,7 +376,8 @@ proc take(db: SqliteDb, kinds: List[Kind]) -> Result[StoreRow, Error] {
   let after = sqlite.rows(db, """UPDATE store SET generation = generation + 1, clean = 0, seq = seq + 1,
     suspect = CASE clean WHEN 1 THEN 0 ELSE seq END RETURNING identity, generation, clean, seq, suspect, live""")?.require(List[StoreRow])?[0]
   let _ = change(db, """UPDATE task SET due = 0 WHERE phase = 'performing' AND EXISTS (
-    SELECT 1 FROM effect WHERE effect.task = task.id AND number = effects AND state = 'started')""", [])?
+    SELECT 1 FROM effect WHERE effect.task = task.id AND number = effects AND (state = 'started' OR state = 'doubt' AND probes > 0))""", [])?
+  let _ = change(db, "UPDATE effect SET ticket = 0 WHERE state = 'doubt' AND probes > 0", [])?
   let _ = change(db, "UPDATE effect SET state = 'doubt', note = 'the owner stopped during the attempt' WHERE state = 'started'", [])?
   db.commit()
   Ok(after)
@@ -380,9 +403,12 @@ export proc ephemeral(kinds: List[Kind]) -> Result[Owner, Error] {
 ## Copy a store, live or not, into a new private file.
 export proc backup(db: SqliteDb, target: Path) -> Result[Unit, Error] {
   return Err(model.XdError.Invalid(f"{target} exists")) when target.exists()
-  target.write("", mode: 0o600)
-  let _ = change(db, "VACUUM INTO ?", [target.display()])?
-  fs.fsync(target)
+  let partial = fp"{target}.partial"
+  partial.remove()
+  partial.write("", mode: 0o600)
+  let _ = change(db, "VACUUM INTO ?", [partial.display()])?
+  fs.fsync(partial)
+  partial.rename(to: target)
   fs.fsync(target.parent())
 }
 
@@ -400,11 +426,12 @@ proc cancel_tree(db: SqliteDb, id: Str, whole: Bool, why: Str, seq: Int) {
   let scope = if whole { f"(id = ?1 AND phase <> 'done' OR {LIVE_BELOW})" } else { f"({LIVE_BELOW})" }
   let mine = f"SELECT id FROM task WHERE {scope} AND cancelled = 0 AND phase = 'performing'"
   let _ = change(db, f"UPDATE effect SET state = 'dropped', note = 'cancelled' WHERE state = 'pending' AND task IN ({mine})", [id])?
-  let _ = change(db, f"UPDATE effect SET state = 'doubt', probes = 0 WHERE state = 'unknown' AND task IN ({mine})", [id])?
+  let _ = change(db, f"UPDATE effect SET state = 'doubt', probes = 0, ticket = 0 WHERE state = 'unknown' AND task IN ({mine})", [id])?
   let current_state = "(SELECT state FROM effect WHERE effect.task = task.id AND number = task.effects)"
+  let probes = "(SELECT probes FROM effect WHERE effect.task = task.id AND number = task.effects)"
   let _ = change(db, f"""UPDATE task SET cancelled = 1, cancel_reason = ?2, revision = revision + 1, turn = ?3,
     parked = NULL,
-    due = CASE WHEN phase = 'performing' AND {current_state} = 'doubt' THEN 0 END,
+    due = CASE WHEN phase = 'performing' AND {current_state} = 'doubt' AND {probes} = 0 THEN 0 END,
     wake = CASE
       WHEN phase = 'ready' THEN wake
       WHEN phase = 'closing' AND verdict IS NOT NULL THEN NULL
@@ -510,8 +537,6 @@ export proc signal(db: SqliteDb, task: Str, key: Str, value: Any, now: Int) -> R
     return Ok(.Shut) when known[0].state == .Lapsed
     return Ok(if known[0].value == text { .Repeated } else { .Differs })
   }
-  let count = db.query("SELECT count(*) FROM signal WHERE task = ?", [task])?.rows[0][0].require(Int)?
-  return Ok(.Crowded) when count >= model.SIGNALS
   let parked = if row.phase == .Sleeping { json.decode(row.parked ?? "null")?.require(model.Wait)?.signals } else { [] }
   let awaited = key in parked
   let due = row.due
@@ -520,6 +545,8 @@ export proc signal(db: SqliteDb, task: Str, key: Str, value: Any, now: Int) -> R
     db.commit()
     return Ok(.Shut)
   }
+  let unused = db.query("SELECT count(*) FROM signal WHERE task = ? AND state = 'retained'", [task])?.rows[0][0].require(Int)?
+  return Ok(.Crowded) when !awaited and unused >= model.SIGNALS
   let _ = change(db, "INSERT INTO signal VALUES (?, ?, ?, ?)", [task, key, if awaited { "consumed" } else { "retained" }, text])?
   if awaited { rouse(db, task, reason(.Given, [key])?, seq) }
   db.commit()
@@ -554,6 +581,7 @@ export proc cancel(db: SqliteDb, task: Str, why: Str) -> Result[Cancellation, Er
 
 ## Settle an effect that waits for a decision. `NotApplied` allows one more attempt; `Doubt` is refused.
 export proc resolve(db: SqliteDb, task: Str, number: Int, finding: model.Finding, now: Int) -> Result[Unit, Error] {
+  let _ = fits(finding)?
   let seq = begin(db)?
   defer undo(db)
   let effect = effect_row(db, task, number)?
@@ -585,6 +613,15 @@ export proc prune(db: SqliteDb, root: Str) -> Result[Int, Error] {
 }
 
 # --- The owner's loop -------------------------------------------------------------------------------------
+
+pure fits(finding: model.Finding) -> Result[Str, Error] {
+  match finding {
+    model.Applied(value) => model.encode(value)
+    model.Rejected(note) => model.encode(note)
+    model.NotApplied(note) => model.encode(note)
+    model.Doubt(note) => model.encode(note)
+  }
+}
 
 # Record what became of an effect and let its task run.
 proc conclude(db: SqliteDb, effect: EffectRow, finding: model.Finding, seq: Int) {
@@ -644,9 +681,10 @@ export proc next(owner: Owner, now: Int) -> Result[Turn, Error] {
         SELECT min(due) FROM task {RUNNABLE} WHERE due IS NOT NULL AND phase = 'performing')""")?.rows[0][0].require()?
       return Ok(Idle(deadline))
     }
+    # A visitor may have changed the task since it was chosen.
     let row = must(db, step.id)?
-    continue when suspicious(owner, row, now)
-    let view = view_of(db, must(db, step.id)?)?
+    continue when row.phase != .Ready or suspicious(owner, row, now)
+    let view = view_of(db, row)?
     return Ok(if row.cancelled == 1 { Cancel(view) } else { Advance(view) })
   }
 }
@@ -675,6 +713,8 @@ proc start(owner: Owner, task: Str, now: Int) -> Result[Turn?, Error] {
   let seq = begin_owned(owner)?
   defer undo(db)
   let row = must(db, task)?
+  let due = row.due
+  return Ok(null) when row.phase != .Performing or due == null or due > now
   let effect = effect_row(db, task, row.effects)?
   if effect == null { return Err(model.XdError.Corrupt(f"effect {task}#{row.effects} is missing")) }
   let reconcile = effect.state == .InDoubt and (revoked(row, effect) or effect.policy == .Once or effect.attempt >= effect.attempts)
@@ -684,16 +724,16 @@ proc start(owner: Owner, task: Str, now: Int) -> Result[Turn?, Error] {
     return Ok(null)
   }
   let updated = sqlite.rows(db, if reconcile {
-    "UPDATE effect SET probes = probes + 1, generation = ? WHERE task = ? AND number = ? RETURNING *"
+    "UPDATE effect SET probes = probes + 1, ticket = ? WHERE task = ? AND number = ? RETURNING *"
   } else {
-    "UPDATE effect SET state = 'started', attempt = attempt + 1, probes = 0, generation = ? WHERE task = ? AND number = ? RETURNING *"
-  }, [owner.generation, task, effect.number])?.require(List[EffectRow])?[0]
-  let _ = change(db, "UPDATE task SET due = ?, turn = ? WHERE id = ?", [if reconcile { now + model.retry_delay(1000, updated.probes) } else { null }, seq, task])?
+    "UPDATE effect SET state = 'started', attempt = attempt + 1, probes = 0, ticket = ? WHERE task = ? AND number = ? RETURNING *"
+  }, [seq, task, effect.number])?.require(List[EffectRow])?[0]
+  let _ = change(db, "UPDATE task SET due = NULL, turn = ? WHERE id = ?", [seq, task])?
   db.commit()
   let shown = Effect(
     task:, number: updated.number, key: f"{owner.identity}/{task}#{updated.number}", operation: updated.operation,
     payload: json.decode(updated.payload)?, attempt: updated.attempt, probe: updated.probes, fence: owner.generation,
-    note: updated.note,
+    ticket: updated.ticket, note: updated.note,
   )
   Ok(if reconcile { Reconcile(shown) } else { Perform(shown) })
 }
@@ -734,7 +774,9 @@ export proc commit(owner: Owner, view: View, step: model.Step, now: Int) -> Resu
     return Err(model.XdError.Stale(f"task {view.id} has changed"))
   }
   let children = children_of(db, view.id)?
-  let signals = sqlite.rows(db, "SELECT key, state, value FROM signal WHERE task = ?", [view.id])?.require(List[SignalRow])?
+  let wanted: List[Str] = if let .Await(_, keys, _) = step.move { keys } else { [] }
+  let signals = sqlite.rows(db, "SELECT key, state FROM signal WHERE task = ? AND key IN (SELECT value FROM json_each(?))",
+    [view.id, json.encode(wanted)?])?.require(List[KeyRow])?
   let facts = model.Facts(
     id: row.id, cancelled: row.cancelled == 1, checkpoint: row.checkpoint, live: row.live,
     children: {[c.name]: if c.phase == .Done { c.verdict } else { null } for c in children},
@@ -790,15 +832,17 @@ proc apply(db: SqliteDb, row: Row, planned: model.Next, added: List[model.Child]
 }
 
 ## Record what a `Perform` or `Reconcile` turn found out. Fails with `Stale` when the attempt is no
-## longer the current one, so a late answer can never overwrite a newer one.
+## longer the current one, so a late answer can never overwrite a newer one. Fails with `Invalid` when the
+## value or note is too large, and the turn stays open: settle it again with a reference to the value.
 export proc settle(owner: Owner, turn: Effect, finding: model.Finding, now: Int) -> Result[Int, Error] {
+  let _ = fits(finding)?
   let db = owner.db
   let seq = begin_owned(owner)?
   defer undo(db)
   let effect = effect_row(db, turn.task, turn.number)?
   let probing = turn.probe > 0
   let expected: EffectState = if probing { .InDoubt } else { .Begun }
-  if effect == null or effect.state != expected or effect.attempt != turn.attempt or effect.probes != turn.probe or effect.generation != owner.generation {
+  if effect == null or effect.state != expected or effect.ticket != turn.ticket {
     return Err(model.XdError.Stale(f"attempt {turn.attempt} of {turn.key} is over"))
   }
   let row = must(db, turn.task)?

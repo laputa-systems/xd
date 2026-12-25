@@ -12,7 +12,7 @@
   {"name":"a cancelled effect in doubt runs again","file":"xd/runtime.xsh","find":"(revoked(row, effect) or effect.policy == .Once or effect.attempt >= effect.attempts)","replace":"(effect.policy == .Once or effect.attempt >= effect.attempts)"},
   {"name":"the last attempt is not reconciled","file":"xd/runtime.xsh","find":"or effect.attempt >= effect.attempts)\n  if reconcile","replace":"or effect.attempt > effect.attempts)\n  if reconcile"},
   {"name":"an unknown outcome counts as a rejection","file":"xd/runtime.xsh","find":"  let _ = change(db, \"UPDATE effect SET state = 'unknown', note = ? WHERE task = ? AND number = ?\", [note, effect.task, effect.number])?\n  let _ = change(db, \"UPDATE task SET due = NULL, revision = revision + 1 WHERE id = ?\", [effect.task])?","replace":"  conclude(db, effect, .Rejected(note), seq)"},
-  {"name":"a late answer overwrites a newer one","file":"xd/runtime.xsh","find":"effect.state != expected or effect.attempt != turn.attempt or","replace":"effect.state != expected or"},
+  {"name":"a late answer overwrites a newer one","file":"xd/runtime.xsh","find":"effect.state != expected or effect.ticket != turn.ticket {","replace":"effect.state != expected {"},
   {"name":"attempts have no bound","file":"xd/runtime.xsh","find":"} else if effect.attempt >= effect.attempts {","replace":"} else if false {"},
   {"name":"probes have no bound","file":"xd/runtime.xsh","find":"if reconcile and effect.probes >= PROBES {","replace":"if false {"},
   {"name":"a compensation is dropped as revoked","file":"xd/runtime.xsh","find":"row.cancelled == 1 and effect.cleanup == 0 }","replace":"row.cancelled == 1 }"},
@@ -42,5 +42,17 @@
   {"name":"retries do not back off","file":"xd/model.xsh","find":"wanted = wanted * 2","replace":"wanted = wanted * 1"},
   {"name":"the owner takes a knock for a commit","file":"xd/gate.xsh","find":"barred(gate.path, if left != null and left < STALL { left } else { STALL })?\n  return Ok(()) when lock == null\n  defer fs.unlock(lock)","replace":"barred(gate.path, 0ms)?\n  defer { if lock != null { fs.unlock(lock) } }"},
   {"name":"a visitor does not wake the owner","file":"xd/gate.xsh","find":"unix.connect_stream(socket(path), 100ms)","replace":"unix.connect_stream(fp\"{path}.nothing\", 100ms)"},
-  {"name":"a park ignores its deadline","file":"xd/gate.xsh","find":"events: [\"readable\"]}], left)?","replace":"events: [\"readable\"]}], 10s)?"}
+  {"name":"a park ignores its deadline","file":"xd/gate.xsh","find":"events: [\"readable\"]}], left)?","replace":"events: [\"readable\"]}], 10s)?"},
+  {"name":"an effect revoked at the last moment starts","file":"xd/runtime.xsh","find":"  return Ok(null) when row.phase != .Performing or due == null or due > now\n","replace":""},
+  {"name":"a family is read with all its results","file":"xd/runtime.xsh","find":"\"SELECT name, phase, verdict FROM task WHERE owner = ? ORDER BY name\"","replace":"\"SELECT name, phase, verdict, value FROM task WHERE owner = ? ORDER BY name\""},
+  {"name":"a commit reads the whole inbox","file":"xd/runtime.xsh","find":"\"SELECT key, state FROM signal WHERE task = ? AND key IN (SELECT value FROM json_each(?))\"","replace":"\"SELECT key, state, value FROM signal WHERE task = ? AND ? IS NOT NULL\""},
+  {"name":"used keys fill the inbox","file":"xd/runtime.xsh","find":"count(*) FROM signal WHERE task = ? AND state = 'retained'\"","replace":"count(*) FROM signal WHERE task = ?\""},
+  {"name":"cancelling reconciles beside a running reconciliation","file":"xd/runtime.xsh","find":"= 'doubt' AND {probes} = 0 THEN 0 END","replace":"= 'doubt' THEN 0 END"},
+  {"name":"an old probe answers for a new one","file":"xd/runtime.xsh","find":"probes = 0, ticket = 0 WHERE state = 'unknown'","replace":"probes = 0 WHERE state = 'unknown'"},
+  {"name":"a crash loses a running reconciliation","file":"xd/runtime.xsh","find":" OR state = 'doubt' AND probes > 0))","replace":"))"},
+  {"name":"an oversized note is stored","file":"xd/runtime.xsh","find":"  let _ = fits(finding)?\n  let db = owner.db","replace":"  let db = owner.db"},
+  {"name":"an oversized child is found too late","file":"xd/model.xsh","find":"    if let Err(failure) = encode(child.input) { return f\"child {child.name}: {failure.message}\" }\n","replace":""},
+  {"name":"an oversized name is found too late","file":"xd/model.xsh","find":"      return refuse(\"a join needs valid names\") unless names |> all(name_ok)\n","replace":""},
+  {"name":"a far deadline goes to poll as it is","file":"xd/gate.xsh","find":"if due - now > NAP","replace":"if false"},
+  {"name":"a visitor locks a store that does not exist","file":"xd/gate.xsh","find":"  return Err(model.XdError.Invalid(f\"{path} does not exist\")) unless path.exists()\n","replace":""}
 ]

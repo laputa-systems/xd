@@ -86,3 +86,11 @@ test x_mistakes_are_refused { |ctx|
   assert xd(ctx, ["submit", path.display(), "a", "t", "1", "not json"])?.code != 0
   assert xd(ctx, ["list", path.display(), "--all"])?.lines == []
 }
+
+test x_a_long_list_is_complete { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  for n in range(230) { assert runtime.submit(owner.db, lab.task(f"t{n}"), 0)? == .Admitted }
+  runtime.close(owner)
+  assert xd(ctx, ["list", path.display()])?.lines.len() == 230
+}

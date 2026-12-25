@@ -14,7 +14,7 @@ shared hillclimb tools; compare two reports with their `compare.xsh`. A case tha
 | State | `s_` | Admission, transitions, ownership, versions, damaged and foreign files, full disk, torn log |
 | Events | `e_` | Signals, deadlines, joins, cancellation, the gate and visitors that die inside it |
 | Effects | `f_` | Intent, retry, doubt, reconciliation, late answers, compensation |
-| Exploration | `explore_` | Seeded and exhaustive event sequences agree with an independent model after every event |
+| Exploration | `explore_` | Seeded and exhaustive event sequences agree with an independent model after every event, also with overlapping effects and with visitors between a turn and its answer |
 | Consumers | `c_` | A campaign, an agent turn, a coordinator and a provisioning run end the same whichever boundary the owner dies at |
 | Kills | `k_` | The same with real processes and SIGKILL |
 | Command line | `x_` | The CLI and the example |

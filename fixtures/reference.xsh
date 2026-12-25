@@ -59,7 +59,8 @@ pure stop(world: World, node: Node) -> Node {
   if node.phase == "performing" and deed != null {
     return marked when deed.state == "started"
     if deed.state == "pending" { return {...marked, phase: rest, cause: "effect-dropped", due: null, deed: {...deed, state: "dropped"}} }
-    return {...marked, due: 0, deed: {...deed, state: "doubt", probes: if deed.state == "unknown" { 0 } else { deed.probes }}}
+    return marked when deed.state == "doubt" and deed.probes > 0
+    return {...marked, due: 0, deed: {...deed, state: "doubt", probes: 0}}
   }
   {...awake(marked, "cancel-asked"), phase: rest}
 }
@@ -245,7 +246,7 @@ export pure begun(world: World, id: Str, now: Int) -> World {
   let deed = node.deed
   return world when deed == null
   if runnable(world, now)[id] == "reconcile" {
-    return put(world, {...node, due: now + waited(1000, deed.probes + 1), deed: {...deed, probes: deed.probes + 1}})
+    return put(world, {...node, due: null, deed: {...deed, probes: deed.probes + 1}})
   }
   put(world, {...node, due: null, deed: {...deed, attempt: deed.attempt + 1, probes: 0, state: "started"}})
 }
@@ -281,7 +282,7 @@ export pure reopened(world: World) -> World {
   var next = world
   for {value: node} in world.nodes {
     let deed = node.deed
-    if node.phase == "performing" and deed != null and deed.state == "started" {
+    if node.phase == "performing" and deed != null and (deed.state == "started" or (deed.state == "doubt" and deed.probes > 0)) {
       next = put(next, {...node, due: 0, deed: {...deed, state: "doubt"}})
     }
   }

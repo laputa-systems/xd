@@ -1,6 +1,7 @@
 ##! Seeded and exhaustive event sequences, compared with the reference after every event.
 
 use fixtures.explore
+use fixtures.lab
 use fixtures.reference
 use fs
 use json
@@ -179,4 +180,93 @@ test explore_every_small_state {
     }
   }
   assert known.len() > 200, f"only {known.len()} states from {checked} sequences"
+}
+
+# One random history in which effects overlap and visitors come between a turn and its answer.
+proc juggle(first: Int, events: Int) -> Result[Int] {
+  let owner = runtime.ephemeral(explore.KINDS)?
+  defer owner.db.close()
+  var world = reference.empty()
+  var held: List[runtime.Effect] = []
+  var overtaken = 0
+  var seed = first
+  var now = 0
+  for index in range(events) {
+    seed = advance(seed)
+    let detail = advance(seed)
+    let more = advance(detail)
+    let task = TASKS[pick(detail, TASKS.len())]
+    let key = KEYS[pick(more, 2)]
+    let label = f"event {index} of seed {first}"
+    match pick(seed, 16) {
+      0 | 1 => {
+        let root = ["a", "b"][pick(detail, 2)]
+        let _ = runtime.submit(owner.db, model.Child(name: root, kind: "k", version: 1, input: null), now)?
+        world = reference.submit(world, root)
+      }
+      2 => {
+        let _ = runtime.signal(owner.db, task, key, null, now)?
+        world = reference.tell(world, task, key, now).world
+      }
+      3 => {
+        let _ = runtime.cancel(owner.db, task, "test")?
+        world = reference.cancel(world, task)
+      }
+      4 => { now += pick(detail, 30) }
+      5 => {
+        for effect in runtime.unresolved(owner.db)? {
+          runtime.resolve(owner.db, effect.task, effect.number, .Applied(3), now)
+          world = reference.found(world, effect.task, .Applied(3), now)
+        }
+      }
+      6 | 7 | 8 => {
+        if !held.is_empty() {
+          let at = pick(detail, held.len())
+          let effect = held[at]
+          let finding = some_finding(more)
+          held = [held[i] for i in range(held.len()) if i != at]
+          let _ = runtime.settle(owner, effect, finding, now)?
+          world = reference.found(world, effect.task, finding, now)
+          assert lab.refusal(try { runtime.settle(owner, effect, .Applied(9), now)? }) == "stale", f"{label}: {effect.key} was answered twice"
+        }
+      }
+      else => {
+        world = reference.tick(world, now)
+        let turn = runtime.next(owner, now)?
+        let {id, name} = explore.turn_name(turn)
+        let possible = reference.runnable(world, now)
+        assert (possible.get(id) ?? "idle") == name, f"{label}: {name} {id}, but the reference can run {json.encode(possible)?}"
+        match turn {
+          runtime.Idle(due) => { assert possible.is_empty() and due == reference.deadline(world), label }
+          runtime.Perform(effect) | .Reconcile(effect) => {
+            world = reference.begun(world, id, now)
+            held += [effect]
+          }
+          runtime.Advance(view) | .Cancel(view) => {
+            let before = world.nodes[id]
+            if pick(more, 4) == 0 {
+              let _ = runtime.cancel(owner.db, task, "test")?
+              world = reference.cancel(world, task)
+            }
+            let wanted = some_try(detail, index + 1, now)
+            let answer = try { runtime.commit(owner, view, explore.real(wanted), now)? }
+            if world.nodes[id] == before {
+              assert lab.refusal(answer) == "ok", f"{label}: the step was refused"
+              world = reference.step(world, id, wanted, now)
+            } else {
+              assert lab.refusal(answer) == "stale", f"{label}: a step on an old view was accepted"
+              overtaken += 1
+            }
+          }
+        }
+      }
+    }
+    explore.agree(owner.db, world, label)
+  }
+  Ok(overtaken)
+}
+
+test explore_random_with_overlap {
+  let overtaken = range(40) |> par-map(jobs: 6) { |n| juggle(77 + n * 15485863, 150)? }
+  assert (overtaken |> sum()) > 5, "no visitor came between a turn and its answer"
 }

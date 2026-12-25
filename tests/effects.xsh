@@ -242,3 +242,56 @@ test f_bad_requests_are_refused { |ctx|
     assert runtime.effects(owner.db, "a")?.is_empty()
   }
 }
+
+test f_a_cancellation_just_before_the_start_wins { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(owner.db, lab.task("a"), 0)?
+  let _ = lab.go(owner, .Perform(1, drive.request("op", null, .Once)), 0)?
+  let xsh = ctx.xsh_bin
+  let guest = spawn run $xsh fixtures/holder.xsh -- $path ?
+  let begun = time.monotonic()?
+  while !fp"{path}.inside".exists() {
+    assert time.monotonic()? - begun < 20000000000, "the visitor did not start"
+    time.sleep(5ms)
+  }
+  let turn = runtime.next(owner, 0)?
+  assert (wait guest).ok
+  invariants.hold(owner.db)
+  assert turn is .Cancel(_), "a revoked effect was started"
+}
+
+test f_a_slow_reconciliation_can_finish { |ctx|
+  let owner = asked(.Once)?
+  let _ = settle(owner, lab.perform(owner, 0)?, .Doubt("lost"), 0)?
+  let probe = lab.probe(owner, 100)?
+  assert lab.idle(owner, 100000000)? == null, "a second reconciliation started beside the first"
+  let _ = runtime.cancel(owner.db, "a", "stop")?
+  invariants.hold(owner.db)
+  assert lab.idle(owner, 100000000)? == null, "cancelling started a second reconciliation"
+  let _ = settle(owner, probe, .Applied(1), 100000000)?
+  assert lab.stopping(owner, 100000000)?.wake == model.Settled(.Applied(1))
+}
+
+test f_an_old_answer_does_not_settle_a_new_probe { |ctx|
+  let owner = asked(.Once)?
+  let _ = settle(owner, lab.perform(owner, 0)?, .Doubt("lost"), 0)?
+  let old = lab.probe(owner, 100)?
+  let _ = settle(owner, old, .Doubt("cannot tell"), 100)?
+  let _ = runtime.cancel(owner.db, "a", "stop")?
+  assert lab.refusal(try { runtime.settle(owner, old, .Applied(1), 200)? }) == "stale"
+  let new = lab.probe(owner, 200)?
+  assert new.probe == old.probe
+  assert lab.refusal(try { runtime.settle(owner, old, .Applied(1), 200)? }) == "stale"
+  let _ = settle(owner, new, .NotApplied("no record"), 200)?
+}
+
+test f_an_oversized_answer_leaves_the_turn_open { |ctx|
+  let owner = asked(.Once)?
+  let effect = lab.perform(owner, 0)?
+  let large = lab.text(model.VALUE_BYTES)
+  for finding in [model.Applied(large), model.Rejected(large), model.NotApplied(large), model.Doubt(large)] {
+    assert lab.refusal(try { runtime.settle(owner, effect, finding, 0)? }) == "invalid"
+  }
+  let _ = settle(owner, effect, .Applied("stored elsewhere"), 0)?
+}

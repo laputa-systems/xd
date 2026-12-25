@@ -13,6 +13,9 @@ use xd.runtime
 # Longest wait for a visitor that is inside the gate, longer than SQLite's own busy timeout.
 const STALL = 10s
 
+# Longest sleep before a deadline. `poll` takes at most 24 days and does not see the wall clock change.
+const NAP = 60000
+
 ## The owner's end of the gate.
 export type Gate = {listener: Int, path: Path}
 
@@ -40,19 +43,22 @@ export proc listen(path: Path) -> Result[Gate, Error] {
   let place = socket(path)
   place.remove()
   let listener = unix.listen_stream(place)?
-  let lock = barred(path, STALL)?
-  if lock == null {
-    unix.close_fd(listener)
-    place.remove()
-    return Err(model.XdError.Held("a visitor has been inside the gate for too long"))
+  let entered = barred(path, STALL)
+  if let Ok(lock) = entered {
+    guard lock == null else {
+      fs.unlock(lock)
+      return Ok(Gate(listener:, path:))
+    }
   }
-  fs.unlock(lock)
-  Ok(Gate(listener:, path:))
+  unix.close_fd(listener)
+  place.remove()
+  let _ = entered?
+  Err(model.XdError.Held("a visitor has been inside the gate for too long"))
 }
 
 ## Sleep until a visitor has left or `due` is reached. It may return early, so ask `next` again.
 export proc park(gate: Gate, due: Int?, now: Int) -> Result[Unit, Error] {
-  let left: Duration? = if due == null { null } else if due <= now { 0ms } else { (due - now) * 1ms }
+  let left: Duration? = if due == null { null } else if due <= now { 0ms } else if due - now > NAP { NAP * 1ms } else { (due - now) * 1ms }
   let events = unix.poll_fds([{fd: gate.listener, events: ["readable"]}], left)?
   return Ok(()) when events.is_empty()
   # A connection may be taken only while nobody is inside. Taken earlier, it would be gone when its visitor
@@ -79,6 +85,7 @@ export proc shut(gate: Gate) -> Result[Unit, Error] {
 
 ## Enter the gate of an existing store. With no owner running, the visit still commits.
 export proc enter(path: Path) -> Result[Visit, Error] {
+  return Err(model.XdError.Invalid(f"{path} does not exist")) unless path.exists()
   let lock = barred(path, STALL)?
   return Err(model.XdError.Held("another visitor has been inside the gate for too long")) when lock == null
   # Without a socket, or with nobody behind it, there is no owner to wake. If the queue is full, the owner has
