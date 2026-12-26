@@ -1,12 +1,19 @@
 #!/usr/bin/env xsh
-##! Inspect and steer an xd store from a terminal. Output is JSON, one value for each line.
+##! Inspect and steer an xd store from a terminal. Output is JSON, one value for each line; `path` prints
+##! the path alone.
 
 use json
 use xd.gate
 use xd.model
 use xd.runtime
+use xd.state
 
 const USAGE = """usage: xd.xsh COMMAND STORE [ARGUMENT...]
+       xd.xsh path NAME
+       xd.xsh adopt NAME LEGACY
+
+STORE is a path, or the name of a canonical store: interactive or fleet. Canonical stores live under
+XD_STATE_HOME, else XDG_STATE_HOME/xd, else HOME/.local/state/xd.
 
   list STORE [--all]                     live tasks, or finished ones too
   show STORE TASK                        one task with its effects
@@ -19,7 +26,14 @@ const USAGE = """usage: xd.xsh COMMAND STORE [ARGUMENT...]
   prune STORE TASK                       delete what a finished root left below it
   check STORE                            verify the database file
   backup STORE FILE                      copy the store into a new file
+  path NAME                              print the canonical path of a named store
+  adopt NAME LEGACY                      copy a legacy store into the canonical path, leaving LEGACY untouched
 """
+
+proc store_path(word: Str) -> Result[Path, Error] {
+  return state.named(state.home()?, word) when word == "interactive" or word == "fleet"
+  Ok(fp"{word}")
+}
 
 proc finding(kind: Str, text: Str) -> Result[model.Finding] {
   match kind {
@@ -88,7 +102,27 @@ if args.len() < 2 {
   eprint $USAGE
   exit 2
 }
-let visit = gate.enter(fp"{args[1]}")?
+if args[0] == "path" {
+  guard args.len() == 2 else {
+    eprint $USAGE
+    exit 2
+  }
+  let target = state.named(state.home()?, args[1])?
+  print $target
+  exit 0
+}
+if args[0] == "adopt" {
+  guard args.len() == 3 else {
+    eprint $USAGE
+    exit 2
+  }
+  let target = state.named(state.home()?, args[1])?
+  let answer = state.adopt(target, fp"{args[2]}")?
+  print (json.encode({answer: answer, target: f"{target}"})?)
+  exit 0
+}
+let store = store_path(args[1])?
+let visit = gate.enter(store)?
 let status = try { perform(visit.db, [args[0], @args[2..]])? }
 gate.leave(visit)
 exit status?

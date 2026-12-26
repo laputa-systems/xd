@@ -8,6 +8,7 @@ use process
 use sqlite
 use xd.model
 use xd.runtime
+use xd.state
 
 proc dump(db: SqliteDb) -> Result[List[Str]] {
   Ok([row[0].require(Str)? for row in db.query("SELECT id || phase || revision || turn || coalesce(checkpoint, '') FROM task ORDER BY id")?.rows])
@@ -678,4 +679,20 @@ test s_an_invalid_kind_leaves_no_file { |ctx|
   let bad = runtime.Kind(name: "k k", oldest: 1, current: 1)
   assert lab.refusal(try { runtime.open(path, [bad])? }) == "invalid"
   assert !path.exists()?, "a refused open left a store file"
+}
+
+test s_the_state_home_follows_the_xdg_layout { |ctx|
+  assert state.state_home("/xd", "/state", "/home/u")? == p"/xd"
+  assert state.state_home("", "/state", "/home/u")? == p"/state/xd"
+  assert state.state_home(null, "/state", "/home/u")? == p"/state/xd"
+  assert state.state_home("", "", "/home/u")? == p"/home/u/.local/state/xd"
+  assert state.state_home(null, null, "/home/u")? == p"/home/u/.local/state/xd"
+  assert lab.refusal(try { state.state_home("", "", "")? }) == "invalid"
+  assert lab.refusal(try { state.state_home(null, null, null)? }) == "invalid"
+  let home = p"/state/xd"
+  assert state.interactive(home) == p"/state/xd/interactive.sqlite"
+  assert state.fleet(home) == p"/state/xd/fleet.sqlite"
+  assert state.named(home, "interactive")? == p"/state/xd/interactive.sqlite"
+  assert state.named(home, "fleet")? == p"/state/xd/fleet.sqlite"
+  assert lab.refusal(try { state.named(home, "other")? }) == "invalid"
 }
