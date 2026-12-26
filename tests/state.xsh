@@ -1,12 +1,16 @@
 ##! Admission, transitions, ownership and the store file.
 
+use bytes
 use fixtures.drive
 use fixtures.invariants
 use fixtures.lab
 use fs
+use hash
+use json
 use process
 use sqlite
 use xd.model
+use xd.observe
 use xd.runtime
 
 proc dump(db: SqliteDb) -> Result[List[Str]] {
@@ -678,4 +682,159 @@ test s_an_invalid_kind_leaves_no_file { |ctx|
   let bad = runtime.Kind(name: "k k", oldest: 1, current: 1)
   assert lab.refusal(try { runtime.open(path, [bad])? }) == "invalid"
   assert !path.exists()?, "a refused open left a store file"
+}
+
+
+type SeenEffect = {key: Str, operation: Str, state: Str, note: Str?, resolution: Str?}
+type SeenWait = {signals: List[Str], children: List[Str], deadline: Int?, parked: Bool}
+type SeenRecovery = {attempts: Int, restarts: Int, generation: Int, fence: Int}
+type SeenTask = {
+  task_id: Str, kind: Str, version: Int, phase: Str, verdict: Str?, wake_reason: model.Reason?,
+  waiting: SeenWait, recovery: SeenRecovery, effects: List[SeenEffect], revision: Int, checkpoint_digest: Str?,
+}
+
+proc observed_tasks(db: SqliteDb) -> Result[List[SeenTask], Error] {
+  let raw: Any = observe.tasks(db)?
+  Ok(raw.require()?)
+}
+
+proc observed_one(db: SqliteDb, id: Str) -> Result[SeenTask, Error] {
+  let found = [task for task in observed_tasks(db)? if task.task_id == id]
+  fail f"observed {id} {found.len()} times" unless found.len() == 1
+  Ok(found[0])
+}
+
+test s_observe_reports_tasks_and_effects { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let owner = runtime.open(path, [lab.KIND])?
+
+  let _ = runtime.submit(owner.db, lab.task("sleep"), 0)?
+  let _ = lab.go(owner, .Await("checkpoint-marker", ["permit-1"], 9000000000), 0)?
+
+  let _ = runtime.submit(owner.db, lab.task("done"), 0)?
+  let _ = lab.go(owner, .Finish(model.Outcome(verdict: .Completed, value: "result-marker")), 0)?
+
+  let _ = runtime.submit(owner.db, lab.task("multi"), 0)?
+  let _ = lab.go(owner, .Perform("multi-cp-1", drive.request("op.one", {secret: "payload-marker-one"}, .Keyed)), 0)?
+  let _ = runtime.settle(owner, lab.perform(owner, 0)?, .Applied([1]), 0)?
+  let _ = lab.go(owner, .Perform("multi-cp-2", drive.request("op.two", {secret: "payload-marker-two"}, .Keyed)), 0)?
+  let _ = runtime.settle(owner, lab.perform(owner, 0)?, .Rejected("refused-note"), 0)?
+  let _ = lab.go(owner, .Await("multi-cp-3", ["multi-key"], null), 0)?
+
+  let _ = runtime.submit(owner.db, lab.task("drop"), 0)?
+  let _ = lab.go(owner, .Perform("drop-cp", drive.request("op.drop", {secret: "payload-marker-drop"}, .Keyed)), 0)?
+  assert runtime.cancel(owner.db, "drop", "stop")? == .Marked
+  let drop = lab.stopping(owner, 0)?
+  assert runtime.commit(owner, drop, drive.just(.Finish(model.Outcome(verdict: .Cancelled, value: "stopped"))), 0)? is .Committed(_)
+
+  let _ = runtime.submit(owner.db, lab.task("unknown"), 0)?
+  let _ = lab.go(owner, .Perform("unknown-cp", drive.request("op.unknown", {secret: "payload-marker-u"}, .Once)), 0)?
+  let _ = runtime.settle(owner, lab.perform(owner, 0)?, .Doubt("lost"), 0)?
+  let _ = runtime.settle(owner, lab.probe(owner, 100)?, .Doubt("cannot tell"), 100)?
+
+  let _ = runtime.submit(owner.db, lab.task("uncertain"), 0)?
+  let _ = lab.go(owner, .Perform("uncertain-cp", drive.request("op.uncertain", {secret: "payload-marker-x"}, .Once)), 0)?
+  let _ = runtime.settle(owner, lab.perform(owner, 0)?, .Doubt("lost"), 0)?
+  assert runtime.cancel(owner.db, "uncertain", "stop")? == .Marked
+  let _ = runtime.settle(owner, lab.probe(owner, 0)?, .Doubt("still unknown"), 0)?
+  let uncertain_stop = lab.stopping(owner, 0)?
+  assert runtime.commit(owner, uncertain_stop, drive.just(.Finish(model.Outcome(verdict: .Cancelled, value: "stopped"))), 0)? is .Committed(_)
+
+  let _ = runtime.submit(owner.db, lab.task("chg"), 0)?
+  let _ = lab.go(owner, .Advance("checkpoint-v1"), 0)?
+  let first = observed_one(owner.db, "chg")?
+  let _ = lab.go(owner, .Await("checkpoint-v2", ["chg-key"], null), 0)?
+  let second = observed_one(owner.db, "chg")?
+  assert first.checkpoint_digest == hash.sha256(bytes.from_text(json.encode("checkpoint-v1")?)).hex()
+  assert second.checkpoint_digest == hash.sha256(bytes.from_text(json.encode("checkpoint-v2")?)).hex()
+  assert first.checkpoint_digest != second.checkpoint_digest
+
+  let _ = runtime.submit(owner.db, lab.task("pending"), 0)?
+  let _ = lab.go(owner, .Perform("pending-cp", drive.request("op.pending", {secret: "payload-marker-p"}, .Keyed)), 1000000)?
+  let _ = runtime.submit(owner.db, lab.task("started"), 0)?
+  let _ = lab.go(owner, .Perform("started-cp", drive.request("op.started", {secret: "payload-marker-s"}, .Keyed)), 0)?
+  let flight = lab.perform(owner, 0)?
+
+  let _ = runtime.submit(owner.db, lab.task("parent"), 0)?
+  let _ = lab.go(owner, .Join("parent-cp", ["c"], .AllOf), 0, children: [lab.task("c")])?
+
+  let observed = observed_tasks(owner.db)?
+  assert [task.task_id for task in observed] ==
+    ["chg", "done", "drop", "multi", "parent", "parent/c", "pending", "sleep", "started", "uncertain", "unknown"]
+  let encoded = json.encode(observe.tasks(owner.db)?)?
+  for marker in ["payload-marker", "secret", "checkpoint-marker", "checkpoint-v1", "result-marker"] {
+    assert encoded.split(marker).len() == 1, f"observe leaked {marker}"
+  }
+  for task in observed {
+    let row = runtime.inspect(owner.db, task.task_id)?
+    assert row != null and task.revision == row.revision
+    assert task.kind == "t" and task.version == 1 and task.recovery.restarts == 0
+    assert task.recovery.generation == owner.generation and task.recovery.fence == owner.generation
+  }
+
+  let sleep = observed_one(owner.db, "sleep")?
+  assert sleep.phase == "sleeping" and sleep.verdict == null and sleep.wake_reason == null
+  assert sleep.waiting == SeenWait(signals: ["permit-1"], children: [], deadline: 9000000000, parked: true)
+  assert sleep.recovery.attempts == 0 and sleep.effects.is_empty()
+  assert sleep.checkpoint_digest == hash.sha256(bytes.from_text(json.encode("checkpoint-marker")?)).hex()
+
+  let done = observed_one(owner.db, "done")?
+  assert done.phase == "done" and done.verdict == "completed" and done.wake_reason == null
+  assert done.waiting == SeenWait(signals: [], children: [], deadline: null, parked: false)
+  assert done.effects.is_empty() and done.checkpoint_digest == null and done.recovery.attempts == 0
+
+  let multi = observed_one(owner.db, "multi")?
+  assert multi.phase == "sleeping" and multi.waiting == SeenWait(signals: ["multi-key"], children: [], deadline: null, parked: true)
+  assert multi.effects.len() == 2 and multi.recovery.attempts == 1
+  let one = hash.sha256(bytes.from_text("op.one\n" + json.encode({secret: "payload-marker-one"})?)).hex()
+  assert multi.effects[0] == SeenEffect(key: f"{owner.identity}/multi#1.{one}", operation: "op.one", state: "applied", note: null, resolution: null)
+  assert multi.effects[1] == SeenEffect(key: f"{owner.identity}/multi#2.{hash.sha256(bytes.from_text("op.two\n" + json.encode({secret: "payload-marker-two"})?)).hex()}", operation: "op.two", state: "rejected", note: "refused-note", resolution: null)
+
+  let drop_task = observed_one(owner.db, "drop")?
+  assert drop_task.phase == "done" and drop_task.verdict == "cancelled"
+  assert drop_task.effects == [SeenEffect(key: f"{owner.identity}/drop#1.{hash.sha256(bytes.from_text("op.drop\n" + json.encode({secret: "payload-marker-drop"})?)).hex()}", operation: "op.drop", state: "not_applied", note: "cancelled", resolution: null)]
+
+  let unknown = observed_one(owner.db, "unknown")?
+  assert unknown.phase == "performing" and unknown.verdict == null and unknown.wake_reason == null
+  assert unknown.waiting == SeenWait(signals: [], children: [], deadline: null, parked: false)
+  assert unknown.recovery.attempts == 1 and unknown.effects.len() == 1
+  assert unknown.effects[0].state == "unknown" and unknown.effects[0].note == "cannot tell" and unknown.effects[0].resolution == null
+
+  let uncertain = observed_one(owner.db, "uncertain")?
+  assert uncertain.phase == "done" and uncertain.verdict == "cancelled"
+  assert uncertain.effects[0].state == "resolved" and uncertain.effects[0].note == "still unknown" and uncertain.effects[0].resolution == "still unknown"
+
+  let pending = observed_one(owner.db, "pending")?
+  assert pending.phase == "performing" and pending.waiting == SeenWait(signals: [], children: [], deadline: 1000000, parked: false)
+  assert pending.recovery.attempts == 0 and pending.effects[0].state == "pending" and pending.effects[0].note == null
+  assert pending.effects[0].resolution == null
+
+  let started = observed_one(owner.db, "started")?
+  assert started.phase == "performing" and started.waiting == SeenWait(signals: [], children: [], deadline: null, parked: false)
+  assert started.recovery.attempts == 1 and started.effects[0].state == "pending" and started.effects[0].key == flight.key
+
+  let parent = observed_one(owner.db, "parent")?
+  assert parent.phase == "joining" and parent.waiting == SeenWait(signals: [], children: ["c"], deadline: null, parked: true)
+  let child = observed_one(owner.db, "parent/c")?
+  assert child.phase == "ready" and child.waiting == SeenWait(signals: [], children: [], deadline: null, parked: false)
+  assert child.wake_reason == model.Reason(cause: .Began, names: [])
+
+  let chg = observed_one(owner.db, "chg")?
+  assert chg.waiting == SeenWait(signals: ["chg-key"], children: [], deadline: null, parked: true)
+
+  let _ = owner.db.execute("UPDATE effect SET digest = NULL WHERE task = 'multi' AND number = 2")?
+  assert observed_one(owner.db, "multi")?.effects[1].key == f"{owner.identity}/multi#2"
+  let expected = observed_tasks(owner.db)?
+
+  runtime.close(owner)
+  let xsh = ctx.xsh_bin
+  let out = run.capture --text --timeout=30s $xsh xd.xsh -- observe $path --jsonl
+  assert out.status.exit_code()? == 0
+  let printed = [json.decode(line)?.require(SeenTask)? for line in out.stdout.split("\n") if line != ""]
+  assert printed == expected
+  let plain = run.capture --text --timeout=20s $xsh xd.xsh -- observe $path
+  assert plain.status.exit_code()? == 0 and plain.stdout == out.stdout
+  let absent = test.temp_dir(ctx)? / "absent"
+  let missing = run.capture --text --timeout=10s $xsh xd.xsh -- observe $absent
+  assert missing.status.exit_code()? != 0
 }

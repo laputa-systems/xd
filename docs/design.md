@@ -7,6 +7,7 @@
 | `xd/model.xsh` | Types and `transition`, the pure function that accepts or refuses a step |
 | `xd/runtime.xsh` | The schema and every transaction |
 | `xd/gate.xsh` | How other processes reach a store and wake its owner |
+| `xd/observe.xsh` | Read-only task and effect view for session observation |
 | `xd.xsh` | JSON command line over the same calls |
 
 The runtime never calls task code. The owner asks `next` what to do, does it outside any transaction, and
@@ -91,6 +92,50 @@ stays, the cancelled task is told so instead of waiting.
 
 **Not promised:** that an effect happens exactly once. A `Keyed` effect against a service that ignores the key, or a
 `Repeatable` one that is not, will be repeated.
+
+## Observation
+
+`xd.observe.tasks(db)` and `xd.xsh observe STORE [--jsonl]` report every task of a store, live and finished, in
+identity order, as one element each in the `xd` array shape of XFX's `session.observe/v1`: `xfx observe --json`
+embeds the elements unchanged. The command prints one compact JSON object per line. Reading uses an ordinary
+connection and only SELECTs: it takes no gate lock, does not wake the owner and writes nothing. A missing,
+foreign, older or readable-by-others file is refused as on any other open.
+
+```json
+{"task_id": "turn-1", "kind": "xfx.turn", "version": 1, "phase": "sleeping", "verdict": null,
+ "wake_reason": null,
+ "waiting": {"signals": ["permit-7"], "children": [], "deadline": 1700000000000, "parked": true},
+ "recovery": {"attempts": 0, "restarts": 0, "generation": 3, "fence": 3},
+ "effects": [{"key": "<identity>/turn-1#1.<digest>", "operation": "provider.submit",
+              "state": "unknown", "note": "reconciliation did not finish", "resolution": null}],
+ "revision": 4, "checkpoint_digest": "sha256-hex"}
+```
+
+- `phase` is one of `ready`, `joining`, `sleeping`, `performing`, `closing`, `done`; `verdict` is `null` until a
+  verdict is decided. `wake_reason` is the stored wake `{cause, names}` when the task has one, otherwise `null`.
+- `waiting.signals` and `waiting.children` come from the stored wait of a joining or sleeping task, and are empty
+  otherwise. `waiting.deadline` is the task's stored due time in epoch milliseconds: a sleep's deadline, the time
+  an effect starts or retries, or `null`. `waiting.parked` is true while it joins or sleeps.
+- `recovery.attempts` is the attempt count of the task's latest effect (`0` when it has none). `restarts` is the
+  task's unclean-restart count. `generation` is the store's current generation, and `fence` equals it: xd records
+  only the current generation, not the one each effect started under, and every new owner raises it.
+- `effects` has every effect of the task, oldest first. `key` is the same stable key `next` hands out:
+  `<identity>/<task>#<number>` plus `.<digest>` when the row has a digest (rows from the first schema have none).
+  `operation` is the requested operation. `note` is the stored note. No payload, input, checkpoint or result is
+  reported.
+
+| Stored state | Reported `state` | `resolution` |
+| --- | --- | --- |
+| `pending`, `started` | `pending` | `null` |
+| `doubt` | `doubt` | `null` |
+| `unknown` | `unknown` | `null` |
+| `applied` | `applied` | `null` |
+| `rejected` | `rejected` | `null` |
+| `dropped` | `not_applied` | `null` |
+| `uncertain` | `resolved` | the effect's `note` |
+
+- `checkpoint_digest` is the SHA-256 hex of the stored checkpoint JSON text, `null` when there is no checkpoint.
+- Missing values are `null`, never `0`; the view contains no payload, checkpoint, result or secret.
 
 ## Ownership
 

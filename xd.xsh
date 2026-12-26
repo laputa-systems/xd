@@ -4,6 +4,7 @@
 use json
 use xd.gate
 use xd.model
+use xd.observe
 use xd.runtime
 
 const USAGE = """usage: xd.xsh COMMAND STORE [ARGUMENT...]
@@ -19,6 +20,7 @@ const USAGE = """usage: xd.xsh COMMAND STORE [ARGUMENT...]
   prune STORE TASK                       delete what a finished root left below it
   check STORE                            verify the database file
   backup STORE FILE                      copy the store into a new file
+  observe STORE [--jsonl]                read-only task and effect elements, one JSON per line
 """
 
 proc finding(kind: Str, text: Str) -> Result[model.Finding] {
@@ -88,6 +90,19 @@ if args.len() < 2 {
   eprint $USAGE
   exit 2
 }
+if args[0] == "observe" {
+  for word in args[2..] {
+    guard word == "--jsonl" else {
+      eprint $USAGE
+      exit 2
+    }
+  }
+  let db = runtime.connect(fp"{args[1]}")?
+  for element in observe.tasks(db)? { print (json.encode(element)?) }
+  db.close()
+  exit 0
+}
+
 let visit = gate.enter(fp"{args[1]}")?
 let status = try { perform(visit.db, [args[0], @args[2..]])? }
 gate.leave(visit)
