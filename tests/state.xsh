@@ -4,6 +4,7 @@ use fixtures.drive
 use fixtures.invariants
 use fixtures.lab
 use fs
+use process
 use sqlite
 use xd.model
 use xd.runtime
@@ -277,6 +278,147 @@ test s_every_writer_is_durable { |ctx|
     assert db.query("PRAGMA fullfsync")?.rows[0][0] == 1
     assert db.query("PRAGMA checkpoint_fullfsync")?.rows[0][0] == 1
   }
+  if system.uname()?.sysname == "Darwin" { traced_flushes(ctx) }
+}
+
+const FLUSH_TRACER = r"""#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+static int raw_fcntl(int fd, int cmd, void *arg) {
+  return (int)syscall(SYS_fcntl, fd, cmd, arg);
+}
+
+static void record(const char *op, int fd, int result) {
+  int saved = errno;
+  const char *log = getenv("XD_FLUSH_LOG");
+  if (log == NULL) { errno = saved; return; }
+  char path[PATH_MAX];
+  if (raw_fcntl(fd, F_GETPATH, path) != 0) snprintf(path, sizeof path, "<fd %d>", fd);
+  char line[PATH_MAX + 64];
+  int n = snprintf(line, sizeof line, "%s\t%d\t%s\n", op, result, path);
+  if (n > 0) {
+    int out = open(log, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (out >= 0) {
+      ssize_t ignored = write(out, line, (size_t)n);
+      (void)ignored;
+      close(out);
+    }
+  }
+  errno = saved;
+}
+
+int xd_fcntl(int fd, int cmd, ...) {
+  void *arg = NULL;
+  switch (cmd) {
+    case F_GETFD:
+    case F_GETFL:
+    case F_GETOWN:
+    case F_FULLFSYNC:
+    case F_BARRIERFSYNC:
+      break;
+    default: {
+      va_list ap;
+      va_start(ap, cmd);
+      arg = va_arg(ap, void *);
+      va_end(ap);
+      break;
+    }
+  }
+  int result = raw_fcntl(fd, cmd, arg);
+  int saved = errno;
+  if (cmd == F_FULLFSYNC) record("F_FULLFSYNC", fd, result);
+  else if (cmd == F_BARRIERFSYNC) record("F_BARRIERFSYNC", fd, result);
+  errno = saved;
+  return result;
+}
+
+int xd_fsync(int fd) {
+  int result = (int)syscall(SYS_fsync, fd);
+  int saved = errno;
+  record("fsync", fd, result);
+  errno = saved;
+  return result;
+}
+
+#define DYLD_INTERPOSE(_replacement, _replacee) \
+  __attribute__((used)) static struct { const void *replacement; const void *replacee; } \
+  _interpose_##_replacee __attribute__((section("__DATA,__interpose"))) = { \
+    (const void *)(unsigned long)&_replacement, (const void *)(unsigned long)&_replacee \
+  };
+
+DYLD_INTERPOSE(xd_fcntl, fcntl)
+DYLD_INTERPOSE(xd_fsync, fsync)
+"""
+
+proc flush_faults(records: List[List[Str]], store: Path) -> List[Str] {
+  let dir = store.parent().display()
+  let database = store.display()
+  let log = f"{database}-wal"
+  let family = [database, log, f"{database}-shm"]
+  var faults = []
+  for record in records {
+    let op = record[0]
+    let result = record[1]
+    let path = record[2]
+    if path in family {
+      if op != "F_FULLFSYNC" { faults += [f"{op} on {path}"] }
+    } else if path != dir {
+      faults += [f"{op} on {path}"]
+    }
+    if result != "0" { faults += [f"{op} returned {result} on {path}"] }
+  }
+  let full = [record[2] for record in records if record[0] == "F_FULLFSYNC"]
+  if !(database in full) { faults += ["no F_FULLFSYNC on the database"] }
+  if !(log in full) { faults += ["no F_FULLFSYNC on the write-ahead log"] }
+  faults
+}
+
+proc traced_flushes(ctx: TestContext) {
+  let cc = process.which("cc") ?? { |_| fail "the macOS fullfsync check needs cc from the Xcode command line tools" }
+  let dir = test.temp_dir(ctx)?
+  let source = dir / "flush_tracer.c"
+  source.write(FLUSH_TRACER)
+  let library = dir / "libflush.dylib"
+  let built = run.capture --text --timeout=60s $cc -dynamiclib -Wno-deprecated-declarations -o $library $source
+  assert built.status.ok, f"cc could not build the flush tracer: {built.stderr}"
+  let store = dir / "s.xd"
+  runtime.close(runtime.open(store, [lab.KIND])?)
+  let log = dir / "flush.log"
+  let xsh = ctx.xsh_bin
+  let traced = env ({
+    DYLD_INSERT_LIBRARIES: library.display(),
+    XSH_PREPARED_CACHE: "off",
+    XD_FLUSH_LOG: log.display(),
+  }) {
+    run.capture --text --timeout=30s $xsh fixtures/fullfsync_store.xsh -- $store
+  }?
+  assert traced.status.ok, f"the traced store run failed: {traced.stderr}"
+  let records = [line.split("\t") for line in log.read_text()?.split("\n") if line != ""]
+  let faults = flush_faults(records, store)
+  assert faults.is_empty(), f"a store flush bypassed F_FULLFSYNC: {faults.join("; ")}"
+  let raw = dir / "raw.xd"
+  let control_log = dir / "raw.log"
+  let control = env ({
+    DYLD_INSERT_LIBRARIES: library.display(),
+    XSH_PREPARED_CACHE: "off",
+    XD_FLUSH_LOG: control_log.display(),
+  }) {
+    run.capture --text --timeout=30s $xsh fixtures/fullfsync_raw.xsh -- $raw
+  }?
+  assert control.status.ok, f"the raw sqlite control failed: {control.stderr}"
+  let control_records = [line.split("\t") for line in control_log.read_text()?.split("\n") if line != ""]
+  let control_faults = flush_faults(control_records, raw)
+  assert !control_faults.is_empty(), "the tracer found no fault in a raw WAL database flushed with plain fsync"
+  let plain = [r for r in control_records if r[0] == "fsync" and r[2] == f"{raw}-wal"]
+  assert !plain.is_empty(), "the control did not fsync its write-ahead log"
+  assert [r for r in control_records if r[0] == "F_FULLFSYNC"].is_empty(), "a raw WAL database issued F_FULLFSYNC"
 }
 
 test s_a_torn_log_recovers_to_a_committed_state { |ctx|
