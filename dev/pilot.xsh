@@ -629,10 +629,16 @@ proc checkout_xfx_binary(lab: Lab, pd: Path) {
   Ok(())
 }
 
+proc native_rollback(lab: Lab) -> Bool {
+  let control = lab.ns.usr / "tools/subagent-bridge/src/worker_control.xsh"
+  let text = control.read_text() ?? ""
+  "proc rollback(" in text
+}
+
 proc checkout_pilot(lab: Lab, hook: Bool) {
   let pd = checkout_base(lab)?
   checkout_xfx_binary(lab, pd)
-  if hook { install_rollback_hook(lab) }
+  if hook and !native_rollback(lab) { install_rollback_hook(lab) }
   Ok(())
 }
 
@@ -650,7 +656,7 @@ proc checkout_released_fx(lab: Lab) {
 proc checkout_incumbent(lab: Lab, hook: Bool) {
   let _ = checkout_base(lab)?
   checkout_released_fx(lab)
-  if hook { install_rollback_hook(lab) }
+  if hook and !native_rollback(lab) { install_rollback_hook(lab) }
   Ok(())
 }
 
@@ -2148,7 +2154,7 @@ proc scenario_rollback(ns: Ns) -> Result[Str, Error] {
   ]
   let pilot_model = model_start("xfx", plan)?
   let lab = lab_create(ns, "rb-lane", pilot_model.listener.port, "pilot")?
-  install_rollback_hook(lab)
+  if !native_rollback(lab) { install_rollback_hook(lab) }
   let id = start_worker(lab, paths, 2)?
   let first = wait_terminal(lab, pilot_model, id)?
   pilot.same("rollback first-turn state", pilot.at(first.status, ["state"]), "incomplete")

@@ -112,8 +112,10 @@ moving transition, spawns the incumbent target with the usual prompt plus the ro
 feedback with NO native token (a fresh upstream session), saves the new process run, and restores the
 record and lease if the launch is refused. Names are `worker_rollback` / `rollback`, with the same
 `CWD SESSION_ID FEEDBACK_FILE` operands as `resume`. The exact patch lives in `dev/pilot.xsh`
-(`ROLLBACK_REFRESH`, `ROLLBACK_CONTROL`, `install_rollback_hook`); the usr captain has it for the usr-side
-route switch.
+(`ROLLBACK_REFRESH`, `ROLLBACK_CONTROL`, `install_rollback_hook`). usr landed the same command natively as
+`worker_rollback` (usr PR #403); `dev/pilot.xsh` applies the lab-only patch only when the usr source lacks
+native `worker_rollback` (`native_rollback(lab)` checks `proc rollback(` in the copied
+`worker_control.xsh`), so at usr revisions carrying the native command the lab uses it unchanged.
 
 ## Bounded live-provider turn harness (prepared, owner-gated)
 
