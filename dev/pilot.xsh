@@ -227,6 +227,7 @@ proc check_deps(usr: Path, xfx: Path) -> Result[Int, Error] {
     if probe.exists() ?? false { let _ = probe.remove() }
     let said = say(["env", "-i", f"HOME={probe}", "PATH=/usr/local/bin:/usr/bin:/bin", f"TMPDIR={home}", "/bin/sh", admit.display(),
                     "--class", "agent", "--name", "d6-check", "--memory-max", "4G", "--pids-max", "4096", "--", "/bin/sh", "-c", "true"])?
+    let _ = fp"{env_of("USR_ADMISSION_TREE", "/sys/fs/cgroup/experimental")}/agent/d6-check".remove_dir()
     said.code == 0
   } else { false }
   checks["agent_admit"] = if admit_state { "ok" } else { "missing" }
@@ -256,6 +257,7 @@ proc owner_admit_probe(ns: Ns) -> Result[Bool, Error] {
   let leaf = f"d6-lab-{process.current_pid()?}"
   let said = say(["env", "-i", f"HOME={probe}", "PATH=/usr/local/bin:/usr/bin:/bin", f"TMPDIR={ns.tmp}", "/bin/sh",
                   admit.display(), "--class", "agent", "--name", leaf, "--memory-max", "4G", "--pids-max", "4096", "--", "/bin/sh", "-c", "true"])?
+  drop_leaf(leaf)
   Ok(said.code == 0)
 }
 
@@ -280,7 +282,8 @@ proc build_namespace(dir: Path, usr_src: Path, xfx_src_repo: Path, xfx_rev: Str,
   let xd = root / "xd"
   for each in [home, labs, tmpdir, cache, xfx_src, xfx] { each.mkdir() }
   cache.chmod(0o700)
-  let evidence = if evidence_file == "" { root / "evidence.jsonl" } else { fp"{evidence_file}".resolve()? }
+  let wanted_evidence = if evidence_file == "" { root / "evidence.jsonl" } else { fp"{evidence_file}" }
+  let evidence = path.absolute(wanted_evidence)?
   if !(evidence.parent().exists() ?? false) { evidence.parent().mkdir() }
   evidence.write("")
 
@@ -311,6 +314,7 @@ proc build_namespace(dir: Path, usr_src: Path, xfx_src_repo: Path, xfx_rev: Str,
   } else {
     assert (xfx_src_repo / "src/main.xsh").exists() ?? false, f"{xfx_src_repo} is neither a git checkout nor an exported xfx tree"
     chosen = if xfx_rev != "" { xfx_rev } else { ((xfx_src_repo / "REV").read_text() ?? "exported").trim() }
+    let _ = xfx_src.remove_dir()
     let _ = fs.copy_tree(xfx_src_repo, xfx_src, overwrite: false, follow_symlinks: false)?
   }
   let xmcp = hash.digest_file(xfx_src / "conformance/x3/xmcp-modules.zip", "sha256")?.hex()
@@ -345,7 +349,8 @@ proc build_namespace(dir: Path, usr_src: Path, xfx_src_repo: Path, xfx_rev: Str,
     usr_sha: "", xfx_sha: "", xd_sha: "", fx_sha: "", artifact:, artifact_sha: "", artifact_bytes: 0, admission: "", cache_seeded: false, evidence:))?
   let artifact_sha = hash.digest_file(artifact, "sha256")?.hex()
   let artifact_bytes = fs.stat(artifact, follow_symlinks: true)?.size
-  let xd_sha = (run.text git -C $checkout rev-parse HEAD).trim()
+  let git_said = say(["git", "-C", checkout.display(), "rev-parse", "HEAD"])?
+  let xd_sha = if git_said.code == 0 { git_said.out.trim() } else { ((checkout / "REV").read_text() ?? "exported").trim() }
   Ok(Ns(root:, home:, labs:, cache:, tmp: tmpdir, usr:, xfx_src:, xfx:, xd:, xsh:, xsh_version:, target:, usr_sha:, xfx_sha: chosen, xd_sha:,
        fx_sha: if fx.exists() ?? false { hash.digest_file(fx, "sha256")?.hex() } else { "" }, artifact:, artifact_sha:,
        artifact_bytes:, admission: if probe { "" } else { "off" }, cache_seeded: seeded, evidence:))
@@ -547,6 +552,33 @@ proc wait_terminal(lab: Lab, start: Model, id: Str, limit_ms = 90000) -> Result[
 
 proc record_of(lab: Lab, id: Str) -> Result[Any, Error] {
   json.read(lab.state / f"{id}.json")
+}
+
+proc drop_leaf(name: Str) {
+  let tree = env_of("USR_ADMISSION_TREE", "/sys/fs/cgroup/experimental")
+  let leaf = fp"{tree}/agent/{name}"
+  if leaf.exists() ?? false { let _ = leaf.remove_dir() }
+}
+
+proc finish_lab(lab: Lab) {
+  guard lab.state.exists() ?? false else { return }
+  for entry in fs.children(lab.state) ?? { |_| return } {
+    if entry.name.ends_with(".fx.json.job.json") {
+      let nonce = entry.name.replace(".fx.json.job.json", with: "")
+      drop_leaf(f"bridge-fx-{nonce}")
+    }
+  }
+}
+
+proc wait_not_running(lab: Lab, id: Str, limit_ms = 30000) -> Result[Any, Error] {
+  let deadline = time.now() + limit_ms
+  loop {
+    let status = status_of(lab, id)?
+    let state = pilot.at(status, ["state"])
+    return Ok(status) unless state in ["running", "queued"]
+    assert time.now() < deadline, f"the session stays {state}"
+    time.sleep(100ms)
+  }
 }
 
 proc session_ids(lab: Lab) -> Result[List[Str], Error] {
@@ -837,6 +869,7 @@ proc scenario_baseline(ns: Ns) -> Result[Str, Error] {
                    changed: pilot.at(inc_end.status, ["changed_paths"]), backend: pilot.at(inc_end.status, ["backend"]),
                    admissions: "1", leases: "0"}
   emit(ns, "baseline", "incumbent", "session", inc_state)
+  finish_lab(inc_lab)
 
   let pilot_plan = [
     pilot.tool_step("call-read", "read_file", "{\"path\":\"kept\"}", 10, 5),
@@ -874,6 +907,7 @@ proc scenario_baseline(ns: Ns) -> Result[Str, Error] {
                      changed: pilot.at(pilot_end.status, ["changed_paths"]), backend: pilot.at(pilot_end.status, ["backend"]),
                      admissions: "1", leases: "0", xfx_stop: "end_turn", steps: "20"}
   emit(ns, "baseline", "pilot", "session", pilot_state)
+  finish_lab(pilot_lab)
   pilot.same("backends", pilot.at(pilot_state, ["backend"]), "fx")
   pilot.same("the two states", pilot.at(pilot_state, ["state"]), pilot.at(inc_state, ["state"]))
   pilot.same("the two claims", pilot.at(pilot_state, ["claim"]), pilot.at(inc_state, ["claim"]))
@@ -928,6 +962,7 @@ proc scenario_coordinator_kill(ns: Ns) -> Result[Str, Error] {
   pilot.same("the owner generation", pilot.at(record_of(lab, id)?, ["owner", "owner_generation"]), f"{owner_b.owner_generation}")
   pilot.same("no duplicate admission", f"{session_ids(lab)?.len()}", "1")
   pilot.expect(lease_names(lab)?.is_empty(), "the incumbent left a worktree lease")
+  finish_lab(lab)
   emit(ns, "coordinator_kill", "incumbent", "recovered", {state: pilot.at(ended.status, ["state"]), owner_generation: f"{owner_b.owner_generation}",
        stale_rejected: "1", admissions: "1"})
 
@@ -1029,7 +1064,7 @@ proc scenario_worker_disconnect(ns: Ns) -> Result[Str, Error] {
       assert time.now() < deadline, f"{mode}: the supervisor wrote no receipt after its child was killed"
       time.sleep(50ms)
     }
-    let status = status_of(lab, id)?
+    let status = wait_not_running(lab, id)?
     let state_after = pilot.at(status, ["state"])
     pilot.expect(state_after in ["failed", "cancelled", "unknown_or_interrupted"], f"{mode} state after kill: {state_after}")
     pilot.same(f"{mode} no replay after kill", f"{file_count(lab.work / marker)?}", "1")
@@ -1064,6 +1099,7 @@ proc scenario_worker_disconnect(ns: Ns) -> Result[Str, Error] {
     }
     pilot.expect(lease_names(lab)?.is_empty(), f"{mode}: the lease was not released after the session ended")
     pilot.same(f"{mode} admissions", f"{session_ids(lab)?.len()}", "1")
+    finish_lab(lab)
     emit(ns, "worker_disconnect", mode, "disconnect", {signal: "KILL", state_after_kill: state_after, resume_accepted: f"{resume_accepted}",
          resume_note: resume_note, final_state: final_state, marker_count: f"{file_count(lab.work / marker)?}", native_session: native_before, admissions: "1"})
     summary += f" {mode}_after_kill={state_after} {mode}_resume_accepted={resume_accepted} {mode}_final={final_state}"
@@ -1119,6 +1155,7 @@ proc scenario_duplicate_result(ns: Ns) -> Result[Str, Error] {
   pilot.same("two worker launches", f"{job_files.len()}", "2")
   pilot.same("one admission", f"{session_ids(lab)?.len()}", "1")
   pilot.expect(lease_names(lab)?.is_empty(), "the incumbent left a worktree lease")
+  finish_lab(lab)
   emit(ns, "duplicate_result", "incumbent", "duplicate_steer", {receipt: pilot.at(first, ["receipt"]), journal_admitted: f"{admitted_entries}",
        journal_result: f"{result_entries}", launches: f"{job_files.len()}", steers: "1", admissions: "1"})
 
@@ -1220,6 +1257,7 @@ proc scenario_stale_owner(ns: Ns) -> Result[Str, Error] {
   pilot.same("the native session", native_session(lab, id)?, native_before)
   pilot.same("one admission", f"{session_ids(lab)?.len()}", "1")
   pilot.expect(lease_names(lab)?.is_empty(), "the incumbent left a worktree lease")
+  finish_lab(lab)
   emit(ns, "stale_owner", "incumbent", "generations", {handoff_while_alive_refused: "1", stale_rejected: "2", stale_accepted: "0",
        handoff_generation: f"{owner_b.owner_generation}", final_state: "succeeded", admissions: "1"})
 
@@ -1437,6 +1475,7 @@ proc scenario_pending_approval(ns: Ns) -> Result[Str, Error] {
   pilot.same("the allowed decision", f"{allowed_decisions}", "1")
   pilot.same("the deny reached the supervisor or the FX hook", f"{rejected_decisions + hook_blocks}", "1")
   pilot.same("incumbent admissions", f"{session_ids(lab)?.len()}", "1")
+  finish_lab(lab)
   emit(ns, "pending_approval", "incumbent", "shell_guard", {permission_requests: pilot.at(receipt, ["permission_requests"]),
        allow_decisions: f"{allowed_decisions}", reject_decisions: f"{rejected_decisions}", hook_blocks: f"{hook_blocks}", allow_ran: "1",
        deny_ran: "0", state: "succeeded"})
@@ -1474,7 +1513,7 @@ proc scenario_uncertain_effect(ns: Ns) -> Result[Str, Error] {
   wait_gone(fx_child)
   wait_gone(supervisor_pid)
   close_held(current)
-  let status = status_of(lab, id)?
+  let status = wait_not_running(lab, id)?
   pilot.same("incumbent state after the kill", pilot.at(status, ["state"]), "unknown_or_interrupted")
   pilot.same("incumbent marker", f"{file_count(marker)?}", "1")
   let feedback = lab.root / "feedback.txt"
@@ -1490,6 +1529,7 @@ proc scenario_uncertain_effect(ns: Ns) -> Result[Str, Error] {
   pilot.expect(!lease_names(lab)?.is_empty(), "the incumbent lease was released over an unknown effect")
   pilot.same("incumbent admissions", f"{session_ids(lab)?.len()}", "1")
   let _ = mm.listener.close()
+  finish_lab(lab)
   emit(ns, "uncertain_effect", "incumbent", "killed", {state: "unknown_or_interrupted", marker_count: "1", resume_refused: "true",
        cancel_released: "false", lease_kept: "true", admissions: "1"})
 
