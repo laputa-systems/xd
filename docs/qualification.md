@@ -61,3 +61,7 @@ survive in the host page cache, so host power loss and a disk that lies are not 
 - Network filesystems, more than one host, hostile local users with write access to the store.
 - Host power loss and a disk that does not keep what it acknowledged: `dev/reboot.xsh` cuts a guest kernel, not the host.
   A real machine reboot is exercised only on Linux x86_64 under KVM, not on arm64 or in CI.
+
+## Controlled fleet pilot
+
+`dev/pilot.xsh` runs D6 in one isolated namespace: the real usr admission, claim, lease and owner endpoint with the released FX 0.0.21 worker as incumbent, and the real `xfx acp` artifact from xfx `ecbd186` as the candidate worker, plus the durable xd owner (`xfx.turn`) for kill, reconnect, duplicate, stale-owner, pending-approval and unknown-effect cases. The model is a scripted loopback OpenAI chat-completions server; both usr and xfx are exported at pinned commits and copied below the namespace, and lab-only edits stay in the copied checkout. On threadripper (linux-x64, 52c07fac XSH, usr `1ec3e421`, FX 0.0.21, real cgroup admission through `agent-admit`) all seven scenarios passed in 64 s; the scenario counters and what is not covered are in [d6-pilot](d6-pilot.md). The incumbent remains the production default and rollback.
