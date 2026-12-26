@@ -57,6 +57,7 @@
       "tests/state.xsh::s_prune_keeps_the_receipt",
       "tests/state.xsh::s_prune_keeps_the_roots_effects",
       "tests/state.xsh::s_ready_tasks_take_turns",
+      "tests/state.xsh::s_the_state_home_follows_the_xdg_layout",
       "tests/state.xsh::s_trees_have_a_floor_and_a_width"
     ],
     "D2": [
@@ -129,6 +130,7 @@
       "tests/cli.xsh::x_a_store_can_be_steered_by_hand",
       "tests/cli.xsh::x_mistakes_are_refused",
       "tests/cli.xsh::x_the_example_survives_a_kill",
+      "tests/cli.xsh::x_the_state_home_resolves_and_adopts",
       "tests/consumers.xsh::c_agent_turn_survives_every_boundary",
       "tests/consumers.xsh::c_campaign_survives_every_boundary",
       "tests/consumers.xsh::c_coordinator_survives_every_boundary",

@@ -7,6 +7,7 @@
 | `xd/model.xsh` | Types and `transition`, the pure function that accepts or refuses a step |
 | `xd/runtime.xsh` | The schema and every transaction |
 | `xd/gate.xsh` | How other processes reach a store and wake its owner |
+| `xd/state.xsh` | Canonical state home, named stores and copy-on-first-use adoption |
 | `xd/observe.xsh` | Read-only task and effect view for session observation |
 | `xd.xsh` | JSON command line over the same calls |
 
@@ -189,3 +190,39 @@ a reference. A task that joins all its children gets their results in one value,
 
 Ended tasks stay as receipts. Opening a store reads every task and effect, so its time grows with them. `prune` deletes everything below an ended root and keeps the root, whose name must never be
 admitted again.
+
+## State home
+
+The runtime takes an explicit store path and keeps no hidden global store. Applications that want a canonical
+default use `xd.state`:
+
+| Name | Path |
+| --- | --- |
+| state home | `XD_STATE_HOME` when non-empty, else `XDG_STATE_HOME/xd` when non-empty, else `HOME/.local/state/xd` |
+| `interactive` | `STATE_HOME/interactive.sqlite` |
+| `fleet` | `STATE_HOME/fleet.sqlite` |
+
+`XD_STATE_HOME` is the reserved override. An empty value falls through to the next source; when all three are
+unset or empty, resolution fails with an invalid error. Stores are private: `interactive.sqlite` and
+`fleet.sqlite` have mode 0600 like every store, and the state directory is created with mode 0700 when adoption
+first needs it and is absent. An integrating application may pass any path to the runtime; these are defaults
+offered to it, not a global store.
+
+`xd.state.adopt(canonical, legacy)` is the explicit copy-on-first-use migration boundary:
+
+| canonical | legacy | Answer |
+| --- | --- | --- |
+| exists | any | `Already`: canonical and legacy are untouched |
+| missing | missing | `Absent`: nothing is created |
+| missing | exists | `Copied`: `legacy` is copied into `canonical` by `runtime.backup` |
+
+`Copied` is a backup copy, not a move: xd never moves, deletes or edits the original store, never overwrites
+`canonical`, and a damaged or foreign legacy file fails leaving no canonical store. It reads the legacy store
+through a connection that takes no ownership and no gate lock, so a live owner may keep running during the copy.
+Because the copy is a backup, it is marked restored and opening it restores it: its fence is above the original's
+and effects the original may have done since are in doubt there (see Backups). Never run the original beside the
+copy; stop the original, run the copy, and archive or delete the original yourself.
+
+The CLI resolves `interactive` and `fleet` as store names: `xd.xsh path NAME` prints the canonical path and
+`xd.xsh adopt NAME LEGACY` performs the copy and prints `{answer, target}`. Any other store is an explicit path,
+including `./interactive` when a file of that name is meant.
