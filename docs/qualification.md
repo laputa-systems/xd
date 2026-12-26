@@ -51,6 +51,10 @@ survive in the host page cache, so host power loss and a disk that lies are not 
 `/dev/kvm` and is not run in GitHub CI; run it on such a host with the pinned pair on PATH as
 `xsh dev/reboot.xsh DIRECTORY [unsafe]`.
 
+## Fleet shadow
+
+`dev/shadow.xsh` replays sanitized usr fleet observations into disposable xd stores, read-only and without any worker dispatch. The consumer in `fixtures/fleet.xsh` transcribes the incumbent usr rules at pin `01c0093c` with citations; `fixtures/fleet/usr-01c0093c.jsonl` holds real records (admissions, refusals, counters, terminal results, lease snapshots, generation maxima; no prompts, paths, timestamps or messages) and `fixtures/fleet/protocol.jsonl` holds the command journal, dedup, stale target, unknown and limit cases that the real records lack. Each trace runs calm, duplicate, disorder, restart/fencing and unknown modes and must keep the 25 laws, end with the calm rows and ledger, and match the incumbent transcription. See the roadmap's D5 section for the counts. `xsh dev/shadow.xsh [--faults N] [DIRECTORY] [TRACE...]` and `xsh dev/shadow.xsh --extract DIR`.
+
 ## Not covered
 
 - A power cut on macOS. The flush calls are checked, their effect is not: every file-backed xd connection sets `synchronous = FULL`, `fullfsync = ON` and `checkpoint_fullfsync = ON` (`xd/runtime.xsh`), and with the pinned XSH's bundled SQLite 3.54.1 those pragmas make WAL commit and checkpoint syncs issue `fcntl(F_FULLFSYNC)`. The frozen case `s_every_writer_is_durable` asserts that on Darwin with a syscall trace (`tests/state.xsh::traced_flushes`, fixtures `fullfsync_store.xsh` and `fullfsync_raw.xsh`): every sync on the database and write-ahead log must be `F_FULLFSYNC` returning 0, plain `fsync` is allowed only on the parent directory, and a raw WAL + `synchronous = FULL` control must record plain `fsync` and no `F_FULLFSYNC`. No test here cuts power to a Mac or discards the unified buffer cache, and a VM disk is a host file, so what the drive keeps rests on SQLite's path and the hardware.
