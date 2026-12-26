@@ -36,7 +36,21 @@ device under a mounted store, copies it, and continues from the copy. With `unsa
 loss. It runs in CI on both Linux architectures. It assumes that the disk keeps what it acknowledged; no test here covers a
 disk that lies.
 
+`dev/reboot.xsh` restarts a real kernel under load. It boots a Linux kernel in QEMU/KVM with the pinned `xsh` as PID 1 over
+an initramfs, mounts ext4 store and ledger images through virtio-blk, runs the `campaign` consumer, SIGKILLs qemu at seeded
+moments after acknowledged commits and boots the same images in a new kernel. The guest forwards its diary of acknowledged
+sequence numbers to a second serial port captured by the host outside the images, so a commit acknowledged inside the guest
+is never lost by the cut. Every boot checks the 21 laws (`fixtures/invariants.xsh`) and that the recovered sequence number
+is at least the highest acknowledged; the final boot also compares the results with a calm run. With `unsafe` the guest copy
+of `xd/runtime.xsh` skips flushes and the run must notice a lost commit. It drives the disks with qemu `cache=writeback`,
+so a guest flush becomes a host `fdatasync` and SIGKILL drops the guest page cache; writes qemu already handed to the host
+survive in the host page cache, so host power loss and a disk that lies are not modeled. It needs Linux x86_64 with
+`/dev/kvm` and is not run in GitHub CI; run it on such a host with the pinned pair on PATH as
+`xsh dev/reboot.xsh DIRECTORY [unsafe]`.
+
 ## Not covered
 
 - A power cut on macOS. The flush calls are checked, their effect is not: every file-backed xd connection sets `synchronous = FULL`, `fullfsync = ON` and `checkpoint_fullfsync = ON` (`xd/runtime.xsh`), and with the pinned XSH's bundled SQLite 3.54.1 those pragmas make WAL commit and checkpoint syncs issue `fcntl(F_FULLFSYNC)`; a syscall trace on macOS arm64 observed them on every WAL and database sync, while a raw WAL + `synchronous = FULL` control recorded `fsync` only. No test here cuts power to a Mac or discards the unified buffer cache, and a VM disk is a host file, so what the drive keeps rests on SQLite's path and the hardware.
 - Network filesystems, more than one host, hostile local users with write access to the store.
+- Host power loss and a disk that does not keep what it acknowledged: `dev/reboot.xsh` cuts a guest kernel, not the host.
+  A real machine reboot is exercised only on Linux x86_64 under KVM, not on arm64 or in CI.
