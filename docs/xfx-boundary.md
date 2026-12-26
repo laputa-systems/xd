@@ -24,7 +24,7 @@ D4 landed after this record: [laputa-systems/xfx#2](https://github.com/laputa-sy
 (River DeepSeek reviewer `f96fd5ab-f5d8-4b97-88a5-5de24d5ca5b2`, evidence sha256
 `bbd3df34b2becc082d869188f8376c03d49d4b646f23a93c00077407596af250`, line `APPROVE 583f2ec4fb35fafbfdf0638d15c5aef38a1be0b1 d4-driver`),
 with `main` at `32f1a9b1bd17c5e933e7bd37323a87b0440e64c0`, later `c4cf6d04924be3659ada2c3d44d175c617bd01` with the common XSH
-52c07fac pin. The driver lives under `integrations/xd/` only; the roadmap records its mapping, fixture evidence and limits.
+52c07fac pin and `871e348dfbaaa972d29f306a93dd594b4e881998` with the provider identity follow-up (xfx#3). The driver lives under `integrations/xd/` only; the roadmap records its mapping, fixture evidence and limits.
 
 ## What xd gives a driver
 
