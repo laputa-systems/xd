@@ -18,24 +18,27 @@
 ##!   xsh dev/shadow.xsh --extract ~/repos > fixtures/fleet/usr-01c0093c.jsonl
 ##!   xsh dev/shadow.xsh --faults 3 .work/tmp/run fixtures/fleet/protocol.jsonl
 ##!
-##! Each trace replays in five modes: calm (decisions compared with the transcribed incumbent
-##! model in fixtures/fleet.xsh and with expect fields), duplicate (every idempotent event
-##! re-delivered immediately and after settlement, zero ledger/child delta), disorder
-##! (duplicates before a task's first await, post-cancel results last, trailing post-restart
-##! commands last), restart (owner killed at --faults deterministic boundaries, capped at 4
-##! so no task reaches RESTARTS=5; stale views and effects must be fenced) and unknown
-##! (absent session, lease and command ids, a closed task, a differing command hash, and one
-##! Once effect driven through doubt, reconciliation and unknown to resolve). Every mode
-##! ends with the same rows and ledger as calm and all 25 laws holding after each committed
-##! state. Exit status is 0 only when every trace passes.
+##! Each trace replays in five modes: calm (every decision field compared with the transcribed
+##! incumbent model in fixtures/fleet.xsh, then every expect field checked), duplicate (every
+##! idempotent event re-delivered immediately and after settlement, zero ledger/child delta),
+##! disorder (duplicates before a task's first await, post-cancel results last, trailing
+##! post-restart commands last), restart (owner killed at --faults deterministic boundaries,
+##! capped at 4 so no task reaches RESTARTS=5; stale views and effects must be fenced) and
+##! unknown (absent session, lease and command ids, a closed task, a differing command hash
+##! where a command slot exists, and one Once effect driven through doubt, reconciliation and
+##! unknown to resolve). Every mode ends with the same rows and ledger as calm and all 25 laws
+##! hold after every committed state, including direct runtime calls and recovered opens.
+##! Exit status is 0 only when every trace passes. `--extract` fails on a missing, unreadable
+##! or empty extract root rather than printing an empty trace.
 ##!
-##! Counts in the output line: decisions/matched are the calm comparison points (each
-##! incumbent field and each expect field); duplicates are idempotent re-deliveries that
-##! left zero task, effect or ledger delta; unknown counts every Missing, Shut, Differs,
-##! unknown-command, stale-target or unknown-effect outcome observed during the unknown
-##! replay; fenced counts stale-owner commit and settle attempts refused with Fenced;
-##! restarts counts owner restarts in the restart and unknown modes plus protocol
-##! owner.restart events.
+##! Counts in the output line: decisions are the unique calm comparison points against the
+##! incumbent model (one per compared field); expect counts the expect assertions checked on
+##! top of those; matched is decisions plus expect fields that matched (every one asserted);
+##! duplicates are idempotent re-deliveries that left zero task, effect or ledger delta;
+##! unknown counts every Missing, Shut, Differs, unknown-command, stale-target or unknown-
+##! effect outcome observed during the unknown replay; fenced counts stale-owner commit and
+##! settle attempts refused with Fenced; restarts counts owner restarts in the restart and
+##! unknown modes plus protocol owner.restart events.
 
 use fixtures.drive
 use fixtures.fleet
@@ -47,6 +50,14 @@ use xd.model
 use xd.runtime
 
 const USR_PIN = "01c0093c31c516ea6b935bb0dd2ed4f02a1189af"
+const TIERS = ["scout", "mechanic", "worker", "expert"]
+const PLANS = ["leaf", "fx-fallback", "codex-last", "pi-only"]
+const EXECUTIONS = ["process", "pi", "transition"]
+const EXECUTORS = ["codex", "fx", "pi"]
+const CLAIMS = ["met", "not_met", "missing"]
+const STATES = ["running", "queued", "idle_or_queued", "succeeded", "incomplete", "failed", "turn_limit",
+  "cancelled", "canceled", "timed_out", "interrupted", "unknown_or_interrupted", "blocked_partial_work",
+  "blocked_admission", "blocked_transition", "blocked_fallback", "unknown"]
 
 type Gen = {repo: Str, gen: Int}
 type Slot = {cid: Str, task: Str, key: Str, value: Any}
@@ -65,7 +76,7 @@ type Played = {
 }
 type Job = {mode: Str, deaths: List[Int]}
 type NamedPlayed = {mode: Str, played: Played}
-type Report = {line: Str, decisions: Int, duplicates: Int, unknown: Int, fenced: Int, restarts: Int}
+type Report = {line: Str, decisions: Int, expects: Int, matched: Int, duplicates: Int, unknown: Int, fenced: Int, restarts: Int}
 type RawResult = {stem: Str, state: Str, claim: Str, unfinished: Bool}
 type RawPi = {id: Str, stem: Str}
 type RawSession = {
@@ -98,6 +109,13 @@ pure delivery_name(delivery: runtime.Delivery) -> Str { f"{delivery}" }
 pure admission_name(admission: runtime.Admission) -> Str { f"{admission}" }
 
 pure cancellation_name(cancellation: runtime.Cancellation) -> Str { f"{cancellation}" }
+
+## Map a raw record string to a closed set; absent becomes the extractor marker, anything else "other".
+pure closed_enum(value: Str, known: List[Str], absent: Str) -> Str {
+  return absent when value == ""
+  return value when value in known
+  "other"
+}
 
 pure as_map(value: Any) -> Map[Any] {
   var out: Map[Any] = {}
@@ -250,6 +268,7 @@ proc duplicate_rec(st: State, rec: Rec) -> Result[State, Error] {
     let found = fleet.command_row(out.ledger, rec.task)?
     again = {receipt: if found == null { "unknown-command" } else { found.receipt }}
   }
+  invariants.hold(out.owner.db)
   assert idempotent(rec.answer, again)?, f"event {rec.index} duplicate answered {json.encode(again)?}, calm was {json.encode(rec.answer)?}"
   let after = counts(out.owner, out.ledger)?
   assert before == after, f"event {rec.index} duplicate changed state: {json.encode(before)?} -> {json.encode(after)?}"
@@ -272,6 +291,7 @@ proc fenced_commit(st: State, view: runtime.View, step: model.Step) -> Result[St
   drive.kill(out.owner)
   out.owner = runtime.open(out.path, out.kinds)?
   out.restarts += 1
+  invariants.hold(out.owner.db)
   let stale_db = runtime.connect(out.path)?
   let stale = runtime.Owner(db: stale_db, lock: null, generation: old_gen, identity: old_id)
   match runtime.commit(stale, view, step, out.now) {
@@ -290,6 +310,7 @@ proc fenced_settle(st: State, effect: runtime.Effect) -> Result[State, Error] {
   drive.kill(out.owner)
   out.owner = runtime.open(out.path, out.kinds)?
   out.restarts += 1
+  invariants.hold(out.owner.db)
   let stale_db = runtime.connect(out.path)?
   let stale = runtime.Owner(db: stale_db, lock: null, generation: old_gen, identity: old_id)
   match runtime.settle(stale, effect, .Applied(null), out.now) {
@@ -401,6 +422,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     let input = fleet.input_of(ev)
     let child = fleet.session_child(input)
     let admission = runtime.submit(out.owner.db, child, out.now)?
+    invariants.hold(out.owner.db)
     if !(out.mode == "disorder" and early) { out = drain(out)? }
     let found = runtime.inspect(out.owner.db, input.id)?
     if found == null { fail f"admitted session {input.id} is missing" }
@@ -427,9 +449,10 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     let input = fleet.LeaseInput(token:, holder:, epoch:)
     let child = model.Child(name:, kind: "fleet.lease", version: 1, input:)
     let admission = runtime.submit(out.owner.db, child, out.now)?
+    invariants.hold(out.owner.db)
     let adm = admission_name(admission)
     var claim = "granted"
-    if adm == "duplicate" { claim = "already-held" }
+    if adm == "duplicate" { claim = "busy" }
     if adm == "conflict" { claim = "busy" }
     if admission == .Admitted { out = drain(out)? }
     let holder_now = fleet.lease_holder(out.ledger, token)?
@@ -445,6 +468,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     if row == null {
       let name = fleet.lease_task_name(token, 1)
       let delivered = runtime.signal(out.owner.db, name, fleet.rel_key(0), value, out.now)?
+      invariants.hold(out.owner.db)
       let decision = fleet.decision_lease_release(delivery_name(delivered), false, null)
       if out.mode == "unknown" and delivered == .Missing { out.unknown += 1 }
       out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: name, key: fleet.rel_key(0), value:, input: null, answer: decision)]
@@ -453,6 +477,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     let name = fleet.lease_task_name(token, row.epoch)
     if row.released == 1 {
       let delivered = runtime.signal(out.owner.db, name, fleet.rel_key(0), value, out.now)?
+      invariants.hold(out.owner.db)
       let decision = fleet.decision_lease_release(delivery_name(delivered), false, null)
       if out.mode == "unknown" and delivered == .Shut { out.unknown += 1 }
       out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: name, key: fleet.rel_key(0), value:, input: null, answer: decision)]
@@ -466,6 +491,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     }
     let key = fleet.rel_key(round)
     let delivered = runtime.signal(out.owner.db, name, key, value, out.now)?
+    invariants.hold(out.owner.db)
     out = drain(out)?
     let nowrow = fleet.lease_row(out.ledger, token)?
     var released = false
@@ -486,26 +512,6 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     let cid = ev.command_id ?? ""
     let method = ev.method ?? ""
     let hash = ev.hash ?? ""
-    let row = runtime.inspect(out.owner.db, sid)?
-    if row == null {
-      let key = fleet.slot_key("steer", 0)
-      let value: Map[Any] = {kind: method, command_id: cid, hash: hash}
-      let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
-      let decision = fleet.decision_command(delivery_name(delivered), "rejected:not-found", null)
-      if out.mode == "unknown" { out.unknown += 1 }
-      out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: sid, key:, value:, input: null, answer: decision)]
-      return Ok(Answered(state: out, decision:))
-    }
-    if row.cancelled == 1 or row.phase == .Done or row.phase == .Closing {
-      let key = fleet.slot_key("steer", 0)
-      let value: Map[Any] = {kind: method, command_id: cid, hash: hash}
-      let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
-      let decision = fleet.decision_command(delivery_name(delivered), "rejected:closed", null)
-      if out.mode == "unknown" { out.unknown += 1 }
-      out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: sid, key:, value:, input: null, answer: decision)]
-      return Ok(Answered(state: out, decision:))
-    }
-    let cp = json.decode(row.checkpoint ?? "null")?.require(fleet.SessionState)?
     let existing_slot = slot_of(out.slots, cid)
     if let slot = existing_slot {
       var sent = slot.value
@@ -516,17 +522,31 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
         sent = changed
       }
       let delivered = runtime.signal(out.owner.db, slot.task, slot.key, sent, out.now)?
-      var receipt = "rejected:command-id-conflict"
+      invariants.hold(out.owner.db)
       var label = delivery_name(delivered)
+      var receipt = "rejected:command-id-conflict"
       if delivered == .Repeated {
         let found = fleet.command_row(out.ledger, cid)?
         if found != null { receipt = found.receipt }
         label = "duplicate"
       } else if delivered == .Differs {
         label = "conflict"
-      } else if delivered == .Shut {
-        label = "closed"
-        receipt = "rejected:closed"
+      } else if delivered == .Shut or delivered == .Missing {
+        let found = fleet.command_row(out.ledger, cid)?
+        if found != null {
+          if found.hash == "" or found.hash == hash {
+            label = "duplicate"
+            receipt = found.receipt
+          } else {
+            label = "conflict"
+          }
+        } else if delivered == .Shut {
+          label = "closed"
+          receipt = "rejected:closed"
+        } else {
+          label = "not-found"
+          receipt = "rejected:not-found"
+        }
       }
       let row_now = runtime.inspect(out.owner.db, sid)?
       var run_id = null
@@ -539,11 +559,34 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
       out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: slot.task, key: slot.key, value: sent, input: null, answer: decision)]
       return Ok(Answered(state: out, decision:))
     }
+    let row = runtime.inspect(out.owner.db, sid)?
+    if row == null {
+      let key = fleet.slot_key("steer", 0)
+      let value: Map[Any] = {kind: method, command_id: cid, hash: hash}
+      let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+      invariants.hold(out.owner.db)
+      let decision = fleet.decision_command(delivery_name(delivered), "rejected:not-found", null)
+      if out.mode == "unknown" { out.unknown += 1 }
+      out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: sid, key:, value:, input: null, answer: decision)]
+      return Ok(Answered(state: out, decision:))
+    }
+    if row.cancelled == 1 or row.phase == .Done or row.phase == .Closing {
+      let key = fleet.slot_key("steer", 0)
+      let value: Map[Any] = {kind: method, command_id: cid, hash: hash}
+      let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+      invariants.hold(out.owner.db)
+      let decision = fleet.decision_command(delivery_name(delivered), "rejected:closed", null)
+      if out.mode == "unknown" { out.unknown += 1 }
+      out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: sid, key:, value:, input: null, answer: decision)]
+      return Ok(Answered(state: out, decision:))
+    }
+    let cp = json.decode(row.checkpoint ?? "null")?.require(fleet.SessionState)?
     let key = fleet.slot_key(method, cp.round)
     let repo = ev.repo ?? cp.repo
     let endpoint = gen_of(out.gens, repo) ?? cp.owner_generation
     let value: Map[Any] = {kind: method, command_id: cid, hash: hash, endpoint_generation: endpoint, target_generation: ev.target_generation ?? 0, target_run: ev.target_run ?? 0, extension: ev.extension ?? 0}
     let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+    invariants.hold(out.owner.db)
     out.slots += [Slot(cid:, task: sid, key:, value:)]
     out = drain(out)?
     let found = fleet.command_row(out.ledger, cid)?
@@ -574,6 +617,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     if row == null {
       let key = fleet.slot_key("result", 0)
       let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+      invariants.hold(out.owner.db)
       let decision = fleet.decision_settle(delivery_name(delivered), state, claim, release, "none")
       if out.mode == "unknown" { out.unknown += 1 }
       out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: sid, key:, value:, input: null, answer: decision)]
@@ -587,6 +631,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
       }
       let key = fleet.slot_key("result", round)
       let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+      invariants.hold(out.owner.db)
       let lease = fleet.lease_status(out.ledger, sid)?
       let decision = fleet.decision_settle(delivery_name(delivered), state, claim, release, lease)
       if out.mode == "unknown" and delivered == .Shut { out.unknown += 1 }
@@ -600,8 +645,10 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     }
     let key = fleet.slot_key("result", round)
     let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+    invariants.hold(out.owner.db)
     if out.mode == "disorder" and row.checkpoint == null {
       let _ = runtime.signal(out.owner.db, sid, key, value, out.now)?
+      invariants.hold(out.owner.db)
     }
     out = drain(out)?
     let lease = fleet.lease_status(out.ledger, sid)?
@@ -613,6 +660,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     let sid = ev.session ?? ""
     let why = ev.why ?? "cancelled"
     let cancellation = runtime.cancel(out.owner.db, sid, why)?
+    invariants.hold(out.owner.db)
     if cancellation == .Marked { out = drain(out)? }
     let lease = fleet.lease_status(out.ledger, sid)?
     let decision = fleet.decision_cancel(cancellation_name(cancellation), lease)
@@ -636,6 +684,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
       next_gen = (gen_of(out.gens, repo) ?? 0) + 1
       runtime.close(out.owner)
       out.owner = runtime.open(out.path, out.kinds)?
+      invariants.hold(out.owner.db)
     }
     out.gens = with_gen(out.gens, repo, next_gen)
     let decision = fleet.decision_generation(next_gen)
@@ -658,6 +707,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     if row == null {
       let key = fleet.slot_key("owner", 0)
       let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+      invariants.hold(out.owner.db)
       let decision = fleet.decision_handoff(delivery_name(delivered), false, null)
       if out.mode == "unknown" { out.unknown += 1 }
       out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: sid, key:, value:, input: null, answer: decision)]
@@ -666,6 +716,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     if row.cancelled == 1 or row.phase == .Done or row.phase == .Closing {
       let key = fleet.slot_key("owner", 0)
       let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+      invariants.hold(out.owner.db)
       let decision = fleet.decision_handoff(delivery_name(delivered), false, null)
       if out.mode == "unknown" and delivered == .Shut { out.unknown += 1 }
       out.recs += [Rec(index: idx, kind: "signal", name: "", child_kind: "", task: sid, key:, value:, input: null, answer: decision)]
@@ -674,6 +725,7 @@ proc apply_event(st: State, ev: fleet.Event, idx: Int, early: Bool) -> Result[An
     let cp = json.decode(row.checkpoint ?? "null")?.require(fleet.SessionState)?
     let key = fleet.slot_key("owner", cp.round)
     let delivered = runtime.signal(out.owner.db, sid, key, value, out.now)?
+    invariants.hold(out.owner.db)
     out = drain(out)?
     let row2 = runtime.inspect(out.owner.db, sid)?
     var new_gen = cp.owner_generation
@@ -696,7 +748,9 @@ proc play(events: List[fleet.Event], path: Path, mode: Str, deaths: List[Int]) -
   let body = [e for e in events if e.t != "header"]
   let kinds = fleet.kinds()
   let ledger = fleet.ledger()?
-  var st = State(mode:, path:, kinds:, owner: runtime.open(path, kinds)?, ledger:, now: 1000, calls: 0, deaths:, restarts: 0,
+  let owner = runtime.open(path, kinds)?
+  invariants.hold(owner.db)
+  var st = State(mode:, path:, kinds:, owner:, ledger:, now: 1000, calls: 0, deaths:, restarts: 0,
     fenced: 0, duplicates: 0, unknown: 0, gens: [], slots: [], recs: [], unknown_target: "", unknown_kills: runtime.PROBES, unknown_value: null)
   var early = []
   var deferred = []
@@ -760,9 +814,13 @@ proc play(events: List[fleet.Event], path: Path, mode: Str, deaths: List[Int]) -
   if mode == "unknown" {
     st.now = 1000 + (body.len() + 5) * 10
     let ghost: Map[Any] = {kind: "steer", command_id: "ghost", hash: "ghost"}
-    assert runtime.signal(st.owner.db, "ghost-session", fleet.slot_key("steer", 0), ghost, st.now)? == .Missing
+    let absent = runtime.signal(st.owner.db, "ghost-session", fleet.slot_key("steer", 0), ghost, st.now)?
+    invariants.hold(st.owner.db)
+    assert absent == .Missing
     st.unknown += 1
-    assert runtime.signal(st.owner.db, fleet.lease_task_name("ghost", 1), fleet.rel_key(0), ghost, st.now)? == .Missing
+    let absent_lease = runtime.signal(st.owner.db, fleet.lease_task_name("ghost", 1), fleet.rel_key(0), ghost, st.now)?
+    invariants.hold(st.owner.db)
+    assert absent_lease == .Missing
     st.unknown += 1
     assert fleet.command_row(st.ledger, "ghost-command")? == null
     st.unknown += 1
@@ -778,6 +836,7 @@ proc play(events: List[fleet.Event], path: Path, mode: Str, deaths: List[Int]) -
     }
     if let target = closed {
       let delivery = runtime.signal(st.owner.db, target, fleet.slot_key("steer", 90), ghost, st.now)?
+      invariants.hold(st.owner.db)
       assert delivery == .Shut, f"signal to closed task {target} was {delivery}"
       st.unknown += 1
     }
@@ -788,6 +847,7 @@ proc play(events: List[fleet.Event], path: Path, mode: Str, deaths: List[Int]) -
         var changed: Map[Any] = {k: v for {key: k, value: v} in original}
         changed["hash"] = "ghost-hash"
         let delivery = runtime.signal(st.owner.db, slot.task, slot.key, changed, st.now)?
+        invariants.hold(st.owner.db)
         assert delivery == .Differs, f"differing command hash was {delivery}"
         st.unknown += 1
         break
@@ -797,6 +857,7 @@ proc play(events: List[fleet.Event], path: Path, mode: Str, deaths: List[Int]) -
   let sig = signature(st.owner, st.ledger)?
   let waiting = runtime.unresolved(st.owner.db)?
   assert waiting.is_empty(), f"{waiting.len()} effects still wait for resolve"
+  invariants.hold(st.owner.db)
   runtime.close(st.owner)
   Ok(Played(calls: st.calls, restarts: st.restarts, fenced: st.fenced, duplicates: st.duplicates, unknown: st.unknown, signature: sig, decisions: taken))
 }
@@ -819,22 +880,23 @@ proc find_bridges(root: Path, depth: Int) -> Result[List[Path], Error] {
   var found = []
   let candidate = root / ".work/worker-bridge"
   if candidate.exists() {
-    if let Ok(info) = fs.stat(candidate) { if info.kind == "dir" { found += [candidate] } }
+    let info = fs.stat(candidate) ?? { fail f"extract cannot read {candidate}: {.message}" }
+    if info.kind == "dir" { found += [candidate] }
   }
   if root.name() == ".work" {
     let direct = root / "worker-bridge"
     if direct.exists() {
-      if let Ok(info) = fs.stat(direct) { if info.kind == "dir" { found += [direct] } }
+      let info = fs.stat(direct) ?? { fail f"extract cannot read {direct}: {.message}" }
+      if info.kind == "dir" { found += [direct] }
     }
     return Ok(found)
   }
   return Ok(found) when depth >= 2
-  if let Ok(entries) = fs.children(root) {
-    for entry in entries {
-      continue when entry.kind not in ["dir", "symlink"]
-      continue when entry.name in [".git", ".work", "node_modules", "wt", "target", "tools", "tmp", "bin"]
-      found += find_bridges(root / entry.name, depth + 1)?
-    }
+  let entries = fs.children(root) ?? { fail f"extract cannot list {root}: {.message}" }
+  for entry in entries {
+    continue when entry.kind not in ["dir", "symlink"]
+    continue when entry.name in [".git", ".work", "node_modules", "wt", "target", "tools", "tmp", "bin"]
+    found += find_bridges(root / entry.name, depth + 1)?
   }
 
   Ok(found)
@@ -887,9 +949,10 @@ proc read_bridge(path: Path, index: Int) -> Result[RawDir, Error] {
     }
     if name.ends_with(".result.json") {
       guard let found = read_map(path / name) else { continue }
-      let state = fleet.text_of(found, "state") ?? "unknown"
+      let state = closed_enum(fleet.text_of(found, "state") ?? "", STATES, "unknown")
       let text = fleet.text_of(found, "text") ?? ""
-      results += [RawResult(stem: name[..name.byte_len() - 12], state:, claim: fleet.claim_of(text), unfinished: fleet.unfinished_claim(text))]
+      let claim = closed_enum(fleet.claim_of(text), CLAIMS, "other")
+      results += [RawResult(stem: name[..name.byte_len() - 12], state:, claim:, unfinished: fleet.unfinished_claim(text))]
     }
   }
   var generation = null
@@ -903,14 +966,16 @@ proc read_bridge(path: Path, index: Int) -> Result[RawDir, Error] {
     guard let record = read_map(path / name) else { continue }
     let sid = name[..name.byte_len() - 5]
     let schema_version = fleet.int_of(record, "schema_version") ?? 0
-    let tier = fleet.text_of(record, "tier") ?? "unknown"
-    let plan = fleet.text_of(object_at(record, "plan"), "kind") ?? "none"
+    let tier = closed_enum(fleet.text_of(record, "tier") ?? "", TIERS, "unknown")
+    let plan = closed_enum(fleet.text_of(object_at(record, "plan"), "kind") ?? "", PLANS, "none")
     let execution = object_at(record, "execution")
-    let exec_kind = fleet.text_of(execution, "kind") ?? "none"
+    let exec_kind = closed_enum(fleet.text_of(execution, "kind") ?? "", EXECUTIONS, "none")
     var executor = "none"
-    if exec_kind == "process" { executor = fleet.text_of(execution, "executor") ?? "none" }
+    if exec_kind == "process" { executor = closed_enum(fleet.text_of(execution, "executor") ?? "", EXECUTORS, "none") }
     if exec_kind == "pi" { executor = "pi" }
-    if exec_kind == "transition" { executor = fleet.text_of(object_at(execution, "to"), "executor") ?? "none" }
+    if exec_kind == "transition" {
+      executor = closed_enum(fleet.text_of(object_at(execution, "to"), "executor") ?? "", EXECUTORS, "none")
+    }
     let scope = object_at(record, "scope")
     let attempt_limit = fleet.int_of(scope, "attempt_limit") ?? 0
     let attempts = fleet.int_of(record, "attempts") ?? 0
@@ -968,7 +1033,10 @@ proc read_bridge(path: Path, index: Int) -> Result[RawDir, Error] {
 }
 
 proc extract(dir: Path) -> Result[List[Str], Error] {
+  let info = fs.stat(dir) ?? { fail f"extract root {dir} cannot be read: {.message}" }
+  if info.kind != "dir" { fail f"extract root {dir} is not a directory" }
   let bridges = find_bridges(dir, 0)? |> sort_paths(_)
+  if bridges.is_empty() { fail f"no worker-bridge directory under {dir}" }
   var index = 0
   let dirs: List[RawDir] = collect {
     for bridge in bridges {
@@ -1127,7 +1195,7 @@ proc extract(dir: Path) -> Result[List[Str], Error] {
     redaction: "whitelist enums/ints/opaque-ids only; no prompts, paths, timestamps, ids or steer/job payloads",
     order: "per-session causal; cross-session unordered",
     sampling: "one representative per admission shape (schema, tier, plan, execution, executor, attempt_limit, refusal, result state and claim) plus one per flag combination; up to 16 live lease snapshots",
-    split: "admissions, counters/flags, terminal results, lease snapshots and owner generation maxima are real records; command journals, dedup, stale, unknown and uncertain coverage is in protocol.jsonl",
+    split: "admissions, counters/flags, terminal results, lease snapshots and owner generation maxima are real records; protocol.jsonl adds synthetic command-journal, dedup, stale-target, unknown, limit, cancel and lease events; an admitted-without-result uncertain command receipt is not modeled",
     counts: tally}
   var lines: List[Str] = [json.encode(header)?]
   for ev in generation_events { lines += [json.encode(ev)?] }
@@ -1148,6 +1216,7 @@ proc shadow_trace(dir: Path, faults: Int, trace: Path) -> Result[Report, Error] 
   assert incumbent.len() == body.len(), f"{name} has {body.len()} events, incumbent model {incumbent.len()}"
   let calm = play(events, dir / f"{name}.calm.xd", "calm", [])?
   var decisions = 0
+  var expects = 0
   var matched = 0
   for idx in range(body.len()) {
     let xd = calm.decisions[idx]
@@ -1161,7 +1230,7 @@ proc shadow_trace(dir: Path, faults: Int, trace: Path) -> Result[Report, Error] 
     let expect = body[idx].expect
     if expect != null {
       for {key, value} in expect {
-        decisions += 1
+        expects += 1
         assert key in xd, f"{name} event {idx} ({body[idx].t}): xd decision lacks expect {key}"
         assert json.encode(xd[key])? == json.encode(value)?, f"{name} event {idx} ({body[idx].t}) expect {key}: xd {json.encode(xd[key])?} != {json.encode(value)?}"
         matched += 1
@@ -1197,24 +1266,28 @@ proc shadow_trace(dir: Path, faults: Int, trace: Path) -> Result[Report, Error] 
     }
   }
   let restarts = restart.restarts + unknown.restarts + [e for e in body if e.t == "owner.restart"].len()
-  let line = f"shadow {name} origin={origin} events={body.len()} decisions={decisions} matched={matched} duplicates={duplicate.duplicates} unknown={unknown.unknown} fenced={restart.fenced} restarts={restarts} result=pass"
-  Ok(Report(line:, decisions:, duplicates: duplicate.duplicates, unknown: unknown.unknown, fenced: restart.fenced, restarts:))
+  let line = f"shadow {name} origin={origin} events={body.len()} decisions={decisions} expect={expects} matched={matched} duplicates={duplicate.duplicates} unknown={unknown.unknown} fenced={restart.fenced} restarts={restarts} result=pass"
+  Ok(Report(line:, decisions:, expects:, matched:, duplicates: duplicate.duplicates, unknown: unknown.unknown, fenced: restart.fenced, restarts:))
 }
 
 proc run_traces(dir: Path, faults: Int, traces: List[Path]) {
   let reports: List[Report] = traces |> par-map(jobs: 2) { |trace| shadow_trace(dir, faults, trace)? }
   var total_decisions = 0
+  var total_expects = 0
+  var total_matched = 0
   var total_duplicates = 0
   var total_unknown = 0
   var total_fenced = 0
   for report in reports {
     print $report.line
     total_decisions += report.decisions
+    total_expects += report.expects
+    total_matched += report.matched
     total_duplicates += report.duplicates
     total_unknown += report.unknown
     total_fenced += report.fenced
   }
-  print f"shadows={traces.len() * 5} traces={traces.len()} decisions={total_decisions} duplicates={total_duplicates} unknown={total_unknown} fenced={total_fenced} mismatches=0 result=pass"
+  print f"shadows={traces.len() * 5} traces={traces.len()} decisions={total_decisions} expect={total_expects} matched={total_matched} duplicates={total_duplicates} unknown={total_unknown} fenced={total_fenced} mismatches=0 result=pass"
   Ok(())
 }
 
@@ -1226,7 +1299,10 @@ proc default_traces() -> Result[List[Path], Error] {
 }
 
 if args.len() >= 2 and args[0] == "--extract" {
-  let lines = extract(fp"{args[1]}")?
+  let lines = extract(fp"{args[1]}") ?? {
+    eprint f"shadow: {.message}"
+    exit 1
+  }
   for line in lines { print $line }
   exit 0
 }

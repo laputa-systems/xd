@@ -1,18 +1,27 @@
 ##! An xd-side synthetic fleet consumer that transcribes usr incumbent rules at pin
 ##! 01c0093c31c516ea6b935bb0dd2ed4f02a1189af (tools/subagent-bridge/src).
 ##!
-##! Citations transcribed here:
+##! Cited usr policy transcribed here:
 ##!   session_record.xsh:139-163 plan_of, 239-264 scope_of (attempt_limit is 1 or 2),
-##!     273-287 extensions_of (added entries sum at most 2), 348-396 decode (schema 2..5,
-##!     expert needs 4, leaf/fx-fallback and Fx need 3, codex-last needs 5, the execution
-##!     target must be in the plan's destinations, attempts present and non-negative).
+##!     273-287 extensions_of (added entries sum at most 2), 348-396 the schema/tier/
+##!     plan/executor/limit subset of decode (schema 2..5, expert needs 4, leaf/fx-fallback
+##!     and Fx need 3, codex-last needs 5, the execution target must be in the plan's
+##!     destinations, attempt_limit 1 or 2, non-negative counters, extensions 1 or 2 summing
+##!     to at most 2). decode's other required and typed checks (id equal to the file name,
+##!     cwd, title, task, scope structure, cancel_requested, attempts presence, owner,
+##!     admitting_parent, extension reason/at, pending and last steer) are not transcribed.
 ##!   session_snapshot.xsh:49 STEER_LIMIT=2, 51 CONTINUATION_LIMIT=2, 206-212 claim_of,
 ##!     266-269 unfinished.
+##!   session_run.xsh:50-65 run_id members: steers enter run_id for Process and Transition
+##!     only; PiSession omits steers, and steer_pi starts no process (worker_control.xsh:102-117),
+##!     so an accepted Pi steer leaves run_id unchanged.
 ##!   owner_endpoint.xsh:111-125 take_generation, 236-265 journaled/recorded, 267-279
 ##!     owned/current_run and stale-target, 309-333 command RPC (unknown-command), 359
-##!     command-id-conflict, 363-396 begin/conflict/may_be_admitted/outcome/settle.
-##!   worktree_lease.xsh:16-30 holder, 33-51 claim (Taken), 54-59 ensure, 62-70 release
-##!     (only the holder releases; any other holder leaves the lease alone).
+##!     command-id-conflict, 363-396 begin/conflict/may_be_admitted/outcome/settle (the
+##!     recorded journal is checked before the run is inspected).
+##!   worktree_lease.xsh:16-30 holder, 33-51 claim (Taken for any current holder, the same
+##!     holder included), 54-59 ensure, 62-70 release (only the holder releases; any other
+##!     holder leaves the lease alone).
 ##!   worker_control.xsh:26 EXTENSION_LIMIT=2, 57-90 resume (continuation, extension and
 ##!     attempt limits), 182-204 steer (STEER_LIMIT and active state), 235-250 handoff,
 ##!     265-294 let_go/settle_unclear, 313-321 cancel, 324-331 interrupt.
@@ -22,11 +31,18 @@
 ##!   worker_start.xsh:81-85 settle_holder, 101-114 withdraw/undone (a refused admission
 ##!     releases the lease), 125-147 start.
 ##!
-##! Synthetic parts are the xd task shapes, the signal slot keys (<kind>.<round> and
-##! rel.<round>), the SQLite ledger schema and the effect executor. No fleet concept lives
-##! in xd/ itself. Effects are performed against a local SQLite service that remembers each
-##! effect key, and the settle and cancel effects release a held lease by signalling its
-##! fleet.lease task, whose own holder-only rule performs the release.
+##! Synthetic xd-consumer decisions (not usr policy): the task shapes and admission
+##! outcomes (admitted/duplicate/conflict), signal delivery labels (delivered/duplicate/
+##! conflict/closed/not-found), lease epoch reuse and its duplicate/busy admission labels,
+##! the closed and not-found command and lease-release outcomes (usr's endpoint answers a
+##! recorded command before checking the run and stale-target when the run is absent, and
+##! worktree_lease.release returns a boolean), the signal slot keys (<kind>.<round> and
+##! rel.<round>), the SQLite ledger schema and the effect executor. An admitted-without-result
+##! command receipt (owner_effect.xsh:60-64 uncertain) is not modeled; only the unknown
+##! mode injects xd effect doubt. No fleet concept lives in xd/ itself. Effects are performed
+##! against a local SQLite service that remembers each effect key, and the settle and cancel
+##! effects release a held lease by signalling its fleet.lease task, whose own holder-only
+##! rule performs the release.
 
 use fixtures.drive
 use json
@@ -130,7 +146,7 @@ export pure release_for(state: Str, clean: Bool, fx_left: Bool, pi_live: Bool) -
   false
 }
 
-## The rules a stored session record must meet at usr pin 01c0093c (session_record.xsh:139-163,239-264,273-287,348-396).
+## The schema/tier/plan/executor/limit subset of usr decode at pin 01c0093c (session_record.xsh:139-163,239-264,273-287,348-396).
 export pure decode_refusal(input: SessionInput) -> Str? {
   return "unsupported-version" when input.schema_version < 2 or input.schema_version > 5
   if input.tier not in ["scout", "mechanic", "worker", "expert"] { return "unsupported-tier" }
@@ -152,13 +168,14 @@ export pure decode_refusal(input: SessionInput) -> Str? {
   null
 }
 
-## Steer, resume and interrupt policy (worker_control.xsh:57-90,182-204,324-331; owner_effect.xsh:17-34).
-export pure command_rule(method: Str, state: Str, claim: Str?, unfinished: Bool, attempts: Int, continuations: Int, steers: Int, extensions: Int, attempt_limit: Int, extension: Int) -> Rule {
+## Steer, resume and interrupt policy (worker_control.xsh:57-90,182-204,324-331; owner_effect.xsh:17-34; session_run.xsh:50-65).
+export pure command_rule(method: Str, state: Str, execution: Str, claim: Str?, unfinished: Bool, attempts: Int, continuations: Int, steers: Int, extensions: Int, attempt_limit: Int, extension: Int) -> Rule {
   let rejected = Rule(receipt: "rejected:unknown-method", state:, attempts:, continuations:, steers:, extensions:, run_delta: 0)
   if method == "steer" {
     return {...rejected, receipt: "rejected:steer-limit"} when steers >= STEER_LIMIT
     return {...rejected, receipt: "rejected:not-running"} unless active(state)
-    return Rule(receipt: "accepted", state:, attempts:, continuations:, steers: steers + 1, extensions:, run_delta: 1)
+    let run_delta = if execution == "pi" { 0 } else { 1 }
+    return Rule(receipt: "accepted", state:, attempts:, continuations:, steers: steers + 1, extensions:, run_delta:)
   }
   if method == "resume" {
     if active(state) or state in ["interrupted", "unknown_or_interrupted"] { return {...rejected, receipt: "rejected:already-running"} }
@@ -209,7 +226,7 @@ pure answer_command(cp: SessionState, sig: Map[Any], method: Str) -> Result[Sess
   if stale(endpoint, cp.owner_generation, cp.run_id, pending_target, pending_run) {
     return Ok({...cp, round: round, pending: Pending(kind: "command", release: false, receipt: "rejected:stale-target", state: null, claim: null)})
   }
-  let ruled = command_rule(method, cp.state, cp.claim, cp.unfinished, cp.attempts, cp.continuations, cp.steers, cp.extensions, cp.attempt_limit, int_of(sig, "extension") ?? 0)
+  let ruled = command_rule(method, cp.state, cp.execution, cp.claim, cp.unfinished, cp.attempts, cp.continuations, cp.steers, cp.extensions, cp.attempt_limit, int_of(sig, "extension") ?? 0)
   Ok({...cp, round: round, state: ruled.state, attempts: ruled.attempts, continuations: ruled.continuations, steers: ruled.steers,
        extensions: ruled.extensions, run_id: cp.run_id + ruled.run_delta,
        pending: Pending(kind: "command", release: false, receipt: ruled.receipt, state: null, claim: null)})
@@ -673,7 +690,7 @@ export pure incumbent(events: List[Event]) -> Result[List[Map[Any]], Error] {
           let row = leases[token]
           if ! row.released {
             if row.holder == holder {
-              yield decision_lease_claim("duplicate", "already-held", row.holder)
+              yield decision_lease_claim("duplicate", "busy", row.holder)
             } else {
               yield decision_lease_claim("conflict", "busy", row.holder)
             }
@@ -706,22 +723,24 @@ export pure incumbent(events: List[Event]) -> Result[List[Map[Any]], Error] {
         let cid = ev.command_id ?? ""
         let hash = ev.hash ?? ""
         let method = ev.method ?? ""
-        if ! (sid in sessions) {
+        if cid in commands {
+          let rec = commands[cid]
+          var run_id = null
+          if sid in sessions { run_id = sessions[sid].run_id }
+          if rec.hash == "" or rec.hash == hash {
+            yield decision_command("duplicate", rec.receipt, run_id)
+          } else {
+            yield decision_command("conflict", "rejected:command-id-conflict", run_id)
+          }
+        } else if ! (sid in sessions) {
           yield decision_command("not-found", "rejected:not-found", null)
         } else {
           let s = sessions[sid]
           if s.cancelled or s.done {
             yield decision_command("closed", "rejected:closed", null)
-          } else if cid in commands {
-            let rec = commands[cid]
-            if rec.hash == hash {
-              yield decision_command("duplicate", rec.receipt, s.run_id)
-            } else {
-              yield decision_command("conflict", "rejected:command-id-conflict", s.run_id)
-            }
           } else {
             let repo = ev.repo ?? s.input.repo
-            let endpoint = generations.get(repo) ?? 1
+            let endpoint = generations.get(repo) ?? s.owner_generation
             let tgen = ev.target_generation ?? 0
             let trun = ev.target_run ?? 0
             if stale(endpoint, s.owner_generation, s.run_id, tgen, trun) {
@@ -731,6 +750,7 @@ export pure incumbent(events: List[Event]) -> Result[List[Map[Any]], Error] {
               let ruled = command_rule(
                 method,
                 s.state,
+                s.input.execution,
                 s.claim,
                 s.unfinished,
                 s.attempts,
