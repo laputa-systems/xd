@@ -159,8 +159,9 @@ pre-adoption conditions.
 1. ~~`xfx acp` refuses `session/resume` of a session left pending by a hard kill~~: fixed in xfx `c56bf12`
    (`session/resume` succeeds on the same session, records `turn_interrupted` and continues from the
    committed prefix without replaying the interrupted provider request or tool; `xfx ask --resume` keeps
-   its refusal). The D6 rebuild and pilot rerun against the rebuilt artifact confirm it (see
-   [d6-pilot](d6-pilot.md)).
+   its refusal). The step-2 rerun repeats the D6 pilot against the rebuilt `c56bf12` artifact and the
+   landed usr route (not run yet at this writing; pins in [d6-pilot](d6-pilot.md) still name the first
+   D6 artifact).
 2. No live provider turn ran in D4/D6 (scripted loopback only). The bounded live harness is prepared
    (`dev/pilot.xsh --scenarios live`, `--live-selftest` passes offline; see [d6-pilot](d6-pilot.md)); the
    principal authorized ONE bounded live turn on an approved route (not ChatGPT subscription), run by the

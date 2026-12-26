@@ -3,7 +3,7 @@
 ##!
 ##!   xsh dev/pilot.xsh --check-deps
 ##!   xsh dev/pilot.xsh --namespace DIR [--scenarios a,b,...] [--all] [--evidence FILE]
-##!                    [--usr-src DIR] [--xfx-src DIR] [--xfx-rev REV]
+##!                    [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]
 ##!
 ##! Run it from an xd checkout with the pinned pair on PATH:
 ##!
@@ -59,8 +59,9 @@
 ##! repositories. Real host admission is used when a lab copy of agent-admit runs in a leaf on this host;
 ##! otherwise USR_ADMISSION=off as usr's own tests do, and each scenario line says which was used.
 ##!
-##! Not covered: a live provider turn (the only model is scripted), the Pi worker, macOS host admission, and
-##! the durable xd path inside ACP (the xd owner is a separate pilot path, not a usr ACP worker).
+##! Not covered by the default scenarios: a live provider turn (the scripted model is all `--all` uses;
+##! `--scenarios live` is the owner-gated exception), the Pi worker, macOS host admission, and the durable
+##! xd path inside ACP (the xd owner is a separate pilot path, not a usr ACP worker).
 ##!
 ##! Each selected scenario prints one line `d6 NAME pilot=pass|fail incumbent=pass|fail ... result=pass|fail`,
 ##! appends JSONL records to the evidence file, and the exit status is 0 only when every selected scenario
@@ -94,9 +95,9 @@ const RULE = r"""#!/bin/sh
 case "$(cat)" in *rule-denied*) printf '%s' '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"d6 lab rule"}}' ;; esac
 """
 const USAGE = """usage: xsh dev/pilot.xsh --check-deps
-       xsh dev/pilot.xsh --namespace DIR [--scenarios a,b,...] [--all] [--evidence FILE] [--usr-src DIR] [--xfx-src DIR] [--xfx-rev REV]
+       xsh dev/pilot.xsh --namespace DIR [--scenarios a,b,...] [--all] [--evidence FILE] [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]
        xsh dev/pilot.xsh --scenarios live --namespace DIR --authorize-live [--live-token-file PATH] [--live-upstream URL]
-                        [--live-model NAME] [--live-selftest] [--usr-src DIR] [--xfx-src DIR] [--xfx-rev REV]"""
+                        [--live-model NAME] [--live-selftest] [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]"""
 
 type Said = {code: Int, out: Str, err: Str}
 type Target = {artifact: Str, triple: Str, policy: Str}
@@ -292,7 +293,7 @@ proc owner_admit_probe(ns: Ns) -> Result[Bool, Error] {
   Ok(said.code == 0)
 }
 
-proc build_namespace(dir: Path, usr_src: Path, xfx_src_repo: Path, xfx_rev: Str, evidence_file: Str) -> Result[Ns, Error] {
+proc build_namespace(dir: Path, usr_src: Path, usr_rev: Str, xfx_src_repo: Path, xfx_rev: Str, evidence_file: Str) -> Result[Ns, Error] {
   assert !(dir.exists() ?? false), f"the namespace {dir} already exists; remove it or pick a fresh one"
   let checkout = fs.cwd()?
   assert (checkout / "xd/runtime.xsh").exists() ?? false, "run this from an xd checkout"
@@ -319,10 +320,11 @@ proc build_namespace(dir: Path, usr_src: Path, xfx_src_repo: Path, xfx_rev: Str,
   evidence.write("")
 
   var usr_sha = USR_DEFAULT
+  let usr_wanted = if usr_rev != "" { usr_rev } else { USR_DEFAULT }
   let usr_probe = say(["git", "-C", usr_src.display(), "rev-parse", "--is-inside-work-tree"])?
   if usr_probe.code == 0 and usr_probe.out.trim() == "true" {
-    let pinned = say(["git", "-C", usr_src.display(), "rev-parse", "--verify", USR_DEFAULT + "^{commit}"])?
-    if pinned.code != 0 { usr_sha = (run.text git -C $usr_src rev-parse HEAD).trim() }
+    let pinned = say(["git", "-C", usr_src.display(), "rev-parse", "--verify", usr_wanted + "^{commit}"])?
+    if pinned.code == 0 { usr_sha = pinned.out.trim() } else { usr_sha = (run.text git -C $usr_src rev-parse HEAD).trim() }
     export_tree(usr_src, usr_sha, ["harnesses.json", "bootstrap/xsh-run", "bootstrap/xsh-runtime.lock", "tools/policy",
                                     "tools/subagent-bridge/src", "tools/sync/hosts.json", "dotfiles/base/.fx/hooks.json",
                                     "dotfiles/base/.local/bin/subagent-bridge", "dotfiles/base/.local/bin/agent-admit"], usr)
@@ -530,9 +532,30 @@ export proc rollback(given: Str, id: Str, feedback: Str, effect: worker_session.
   }
   var earlier: List[Any] = []
   if let Ok(found) = records.field(job.record, "route_switches").require(List[Any]) { earlier = found }
+  var prior_native = ""
+  let prior_execution = records.object(records.field(job.record, "execution")) ?? {}
+  let prior_run = records.object(records.field(prior_execution, "run")) ?? {}
+  let prior_output = records.text(prior_run, "output") ?? ""
+  if prior_output != "" {
+    if let Ok(native) = records.read(fp"{prior_output}.native.json") {
+      prior_native = records.text(records.object(native) ?? {}, "session_id") ?? ""
+    }
+    if prior_native == "" {
+      if let Ok(entries) = fs.children(fp"{prior_output}".parent()) {
+        for entry in entries {
+          if entry.name.ends_with(".native.json") {
+            if let Ok(native) = records.read(entry.path) {
+              let found = records.text(records.object(native) ?? {}, "session_id") ?? ""
+              if found != "" { prior_native = found }
+            }
+          }
+        }
+      }
+    }
+  }
   let members: Map[Any] = {
     attempts: attempts + 1,
-    route_switches: earlier + [{from: session_record.backend(session), to: f"{session.target.executor}", at: records.iso(time.now())?}],
+    route_switches: earlier + [{from: session_record.backend(session), to: f"{session.target.executor}", previous_native: prior_native, at: records.iso(time.now())?}],
   }
   worker_session.announce(effect)?
   let next = worker_launch.refresh(job, session.target, ROLLBACK_LEAD, feedback, members, admission.budget_deadline()?)?
@@ -619,17 +642,52 @@ proc checkout_incumbent(lab: Lab, hook: Bool) {
   Ok(())
 }
 
+proc patch_live_model(lab: Lab) {
+  if live_model != LIVE_DEFAULT_MODEL {
+    replace_once(lab.checkout / "tools/policy/policy_data.xsh", "const GO_MODEL = \"deepseek-v4.1-flash\"", f"const GO_MODEL = \"{live_model}\"")
+  }
+  Ok(())
+}
+
+proc patch_live_upstream(lab: Lab) {
+  if live_upstream != LIVE_DEFAULT_UPSTREAM {
+    replace_once(lab.checkout / "tools/policy/policy_data.xsh", "baseUrl: \"https://opencode.ai/inference/go/openai/v1\"", f"baseUrl: \"{live_upstream}\"")
+  }
+  Ok(())
+}
+
+proc bound_xfx_worker(lab: Lab) {
+  let fxw = lab.checkout / "tools/subagent-bridge/src/fx_worker.xsh"
+  replace_once(fxw, "  found[\"tools\"] = if request.read_only { [\"read_file\"] } else { [\"read_file\", \"write_file\", \"edit_file\", \"shell\"] }", "  found[\"tools\"] = [\"read_file\"]")
+  replace_once(fxw, "const MAX_STEPS = 20", "const MAX_STEPS = 1")
+  replace_once(fxw, "const WALL_MS = 120000", "const WALL_MS = 90000")
+  Ok(())
+}
+
+proc bound_fx_worker(lab: Lab) {
+  let fxw = lab.checkout / "tools/subagent-bridge/src/fx_worker.xsh"
+  replace_once(fxw, "  json.decode(json.encode(found)?)?.require(Map[Any])", "  found[\"tools\"] = [\"read_file\"]\n  json.decode(json.encode(found)?)?.require(Map[Any])")
+  replace_once(fxw, "const MAX_STEPS = 1000", "const MAX_STEPS = 1")
+  replace_once(fxw, "const WALL_MS = 14400000", "const WALL_MS = 90000")
+  Ok(())
+}
+
 proc checkout_live_xfx(lab: Lab) {
   checkout_copy(lab)
   let pd = lab.checkout / "tools/policy/policy_data.xsh"
   patch_loopback(lab)
   checkout_xfx_binary(lab, pd)
+  bound_xfx_worker(lab)
+  patch_live_model(lab)
   Ok(())
 }
 
 proc checkout_live_fx(lab: Lab) {
   checkout_copy(lab)
   checkout_released_fx(lab)
+  bound_fx_worker(lab)
+  patch_live_model(lab)
+  patch_live_upstream(lab)
   Ok(())
 }
 
@@ -688,12 +746,12 @@ proc bridge_ok(lab: Lab, argv: List[Str]) -> Result[Said, Error] {
   Ok(ran)
 }
 
-proc scope_write(lab: Lab, paths: List[Str], attempts: Int) -> Result[Path, Error] {
+proc scope_write(lab: Lab, paths: List[Str], attempts: Int, brief: Str) -> Result[Path, Error] {
   let base = git_ok(lab.work, ["rev-parse", "HEAD"])?
   let scope = lab.root / "scope.json"
   scope.write(json.encode({base_revision: base, writable_paths: paths, acceptance_proof: "d6 pilot check exits 0",
                            attempt_limit: attempts, stop_on: "scope expansion; new dependency"})?)
-  (lab.root / "brief.txt").write("d6 pilot task\n")
+  (lab.root / "brief.txt").write(brief + "\n")
   Ok(scope)
 }
 
@@ -703,8 +761,8 @@ proc scope_words(lab: Lab, paths: List[Str], attempts: Int) -> Result[Map[Any], 
       stop_on: "scope expansion; new dependency"})
 }
 
-proc start_worker(lab: Lab, paths: List[Str], attempts: Int) -> Result[Str, Error] {
-  let scope = scope_write(lab, paths, attempts)?
+proc start_worker(lab: Lab, paths: List[Str], attempts: Int, brief = "d6 pilot task") -> Result[Str, Error] {
+  let scope = scope_write(lab, paths, attempts, brief)?
   let ran = bridge_ok(lab, ["start", lab.work.display(), "Lane", "worker", scope.display(), (lab.root / "brief.txt").display()])?
   let answer = json.decode(ran.out.trim())?
   pilot.same("the admission", pilot.at(answer, ["status"]), "admitted")
@@ -1959,14 +2017,17 @@ proc scan_dir(location: Path, token: Str, skip: List[Str]) -> Result[List[Str], 
   Ok(hits)
 }
 
+proc read_token_file(path: Path) -> Result[Str, Error] {
+  let stat = fs.stat(path)?
+  assert stat.mode.bit_and(0o077) == 0, f"the live token file {path} is readable by others; chmod 600 it"
+  let text = path.read_text()?.trim()
+  assert text != "", "the live token file is empty"
+  Ok(text.split("\n")[0].trim())
+}
+
 proc live_token() -> Result[Str, Error] {
   guard live_token_file == "" else {
-    let path = fp"{live_token_file}"
-    let stat = fs.stat(path)?
-    assert stat.mode.bit_and(0o077) == 0, f"the live token file {path} is readable by others; chmod 600 it"
-    let text = path.read_text()?.trim()
-    assert text != "", "the live token file is empty"
-    return Ok(text.split("\n")[0].trim())
+    return read_token_file(fp"{live_token_file}")
   }
   let said = say(["/bin/sh", "-c", "opencode auth export opencode | jaq -er 'first(.[] | select(.active) | .value.access)'"])?
   assert said.code == 0 and said.out.trim() != "", "no live token: pass --live-token-file PATH or sign in with opencode"
@@ -2021,10 +2082,13 @@ proc scenario_rollback(ns: Ns) -> Result[Str, Error] {
   let naive = bridge(lab, ["resume", lab.repository.display(), id, feedback.display()])?
   var naive_state = "refused"
   var naive_note = one_line(ns, naive.err)
+  var base_asked = first.model.asked
   if naive.code == 0 {
     let waited = wait_terminal(lab, first.model, id)?
     naive_state = pilot.at(waited.status, ["state"])
     naive_note = pilot.at(waited.status, ["error"])
+    pilot.same("naive switch model requests", f"{waited.model.asked.len()}", "2")
+    base_asked = waited.model.asked
     pilot.expect(naive_state != "succeeded", "the naive switch succeeded on the pilot native session")
     pilot.same("naive switch kept the file", (lab.work / "rollback.txt").read_text()?.trim(), "pilot")
     pilot.expect(!((lab.work / "finish.txt").exists() ?? false), "the naive switch wrote finish.txt")
@@ -2042,7 +2106,7 @@ proc scenario_rollback(ns: Ns) -> Result[Str, Error] {
   let rolled = bridge_ok(lab, ["rollback", lab.repository.display(), id, feedback.display()])?
   let answer = json.decode(rolled.out.trim())?
   pilot.same("rollback admission", pilot.at(answer, ["status"]), "admitted")
-  let fx_model = Model(listener: first.model.listener, format: "fx", plan:, asked: first.model.asked, held: first.model.held)
+  let fx_model = Model(listener: first.model.listener, format: "fx", plan:, asked: base_asked, held: first.model.held)
   let second = wait_terminal(lab, fx_model, id)?
   pilot.same("rollback final state", pilot.at(second.status, ["state"]), "succeeded")
   pilot.same("rollback final claim", pilot.at(second.status, ["acceptance_claim"]), "met")
@@ -2056,6 +2120,8 @@ proc scenario_rollback(ns: Ns) -> Result[Str, Error] {
   pilot.same("rollback record attempts", pilot.at(record_of(lab, id)?, ["attempts"]), "2")
   let switches = json.get(record_of(lab, id)?, ["route_switches"], []).require(List[Any])?
   pilot.same("rollback switches", f"{switches.len()}", "1")
+  pilot.same("rollback switch previous native", pilot.at(switches[0], ["previous_native"]), pilot_native)
+  pilot.same("rollback switch to", pilot.at(switches[0], ["to"]), "fx")
   pilot.same("rollback admissions", f"{session_ids(lab)?.len()}", "1")
   pilot.expect(lease_names(lab)?.is_empty(), "the rollback left a worktree lease")
   pilot.same("rollback model requests", f"{second.model.asked.len()}", "4")
@@ -2099,6 +2165,19 @@ proc scenario_live(ns: Ns) -> Result[Str, Error] {
     token = "selftest-canary-" + stamp[0..16]
     xfx_upstream = upstream_start(ns, selftest_dir, "xfx", "Paris is the capital of France.\nACCEPTANCE: met", 2)?
     fx_upstream = upstream_start(ns, selftest_dir, "fx", "Paris is the capital of France.\nACCEPTANCE: met", 1)?
+    let open_file = ns.tmp / "selftest-token-open"
+    open_file.write(token + "\n", mode: 0o644)
+    var refused = false
+    match read_token_file(open_file) {
+      Ok(_) => ()
+      Err(_) => refused = true
+    }
+    let _ = open_file.remove()
+    pilot.expect(refused, "the live token file guard accepted a group/other-readable file")
+    let closed_file = ns.tmp / "selftest-token-closed"
+    closed_file.write(token + "\n", mode: 0o600)
+    pilot.same("selftest token file read", read_token_file(closed_file)?, token)
+    let _ = closed_file.remove()
   } else {
     token = live_token()?
   }
@@ -2108,7 +2187,7 @@ proc scenario_live(ns: Ns) -> Result[Str, Error] {
   let broker = broker_start(xfx_upstream, token, proxy_session)?
   let xlab = lab_create(ns, "live-xfx", broker.port, "live-xfx")?
   let started_at = time.now()
-  let xid = start_worker(xlab, ["live.txt"], 1)?
+  let xid = start_worker(xlab, ["live.txt"], 1, LIVE_PROMPT)?
   let settled = wait_terminal_broker(xlab, xid, broker, 120000)?
   let xwall = time.now() - started_at
   let xstatus = settled.status
@@ -2172,6 +2251,10 @@ proc scenario_live(ns: Ns) -> Result[Str, Error] {
        requests: "1", wall_ms: f"{owner_wall}", worker_authorization: "false"})
 
   let flab = lab_create(ns, "live-fx", 0, if selftest { "incumbent" } else { "live-fx" })?
+  if selftest {
+    bound_fx_worker(flab)
+    patch_live_model(flab)
+  }
   let token_path = flab.root / "token"
   token_path.write(token + "\n", mode: 0o600)
   let pd = flab.checkout / "tools/policy/policy_data.xsh"
@@ -2179,7 +2262,7 @@ proc scenario_live(ns: Ns) -> Result[Str, Error] {
                f"token=$(cat '{token_path}') || exit 1")
   if selftest { replace_once(pd, "baseUrl: \"http://127.0.0.1:0/v1\"", f"baseUrl: \"{fx_upstream}\"") }
   let fx_started = time.now()
-  let fid = start_worker(flab, ["live.txt"], 1)?
+  let fid = start_worker(flab, ["live.txt"], 1, LIVE_PROMPT)?
   let fstatus = wait_terminal_quiet(flab, fid, 120000)?
   let fwall = time.now() - fx_started
   let fstate = pilot.at(fstatus, ["state"])
@@ -2199,10 +2282,14 @@ proc scenario_live(ns: Ns) -> Result[Str, Error] {
   let xhits = scan_dir(xlab.root, token, [])?
   let dhits = scan_dir(ddir, token, [])?
   let fhits = scan_dir(flab.root, token, [f"{token_path}"])?
+  let _ = token_path.remove()
+  pilot.expect(!(token_path.exists() ?? false), "the live token file was not removed")
+  let fafter = scan_dir(flab.root, token, [])?
   let evidence_text = ns.evidence.read_text() ?? ""
   pilot.expect(xhits.is_empty(), f"the live token leaked into the xfx lab: {xhits.join(", ")}")
   pilot.expect(dhits.is_empty(), f"the live token leaked into the xd owner lab: {dhits.join(", ")}")
   pilot.expect(fhits.is_empty(), f"the live token leaked into the incumbent lab: {fhits.join(", ")}")
+  pilot.expect(fafter.is_empty(), f"the live token stayed in the incumbent lab: {fafter.join(", ")}")
   pilot.expect(!(token in evidence_text), "the live token leaked into the evidence file")
   var selftest_note = ""
   if selftest {
@@ -2212,6 +2299,8 @@ proc scenario_live(ns: Ns) -> Result[Str, Error] {
     pilot.same("selftest fx upstream requests", f"{flines.len()}", "1")
     pilot.same("selftest xfx upstream authorization", pilot.at(xlines[0], ["authorization"]), "true")
     pilot.same("selftest fx upstream authorization", pilot.at(flines[0], ["authorization"]), "false")
+    pilot.same("selftest reply agreement xfx-xd", hash.sha256(bytes.from_text(xtext)).hex(), hash.sha256(bytes.from_text(otext)).hex())
+    pilot.same("selftest reply agreement xfx-fx", hash.sha256(bytes.from_text(xtext)).hex(), hash.sha256(bytes.from_text(ftext)).hex())
     selftest_note = " selftest=true"
   }
   let summary = f"d6 live pilot=pass incumbent=pass xfx_state={xstate} xd_state={ostate} fx_state={fstate} xfx_requests={xrequests.len()} xd_requests={owner_requests.len()} token_leaks=0 admission={admission_name(ns)}{selftest_note} result=pass"
@@ -2241,6 +2330,7 @@ var check_only = false
 var namespace_arg = ""
 var usr_src_arg = usr_src_default
 var xfx_src_arg = xfx_src_default
+var usr_rev_arg = ""
 var xfx_rev_arg = ""
 var evidence_arg = ""
 var scenarios_arg = ""
@@ -2253,6 +2343,7 @@ while index < args.len() {
   if word == "--namespace" and index + 1 < args.len() { namespace_arg = args[index + 1]; index += 2; continue }
   if word == "--scenarios" and index + 1 < args.len() { scenarios_arg = args[index + 1]; all_flag = false; index += 2; continue }
   if word == "--usr-src" and index + 1 < args.len() { usr_src_arg = args[index + 1]; index += 2; continue }
+  if word == "--usr-rev" and index + 1 < args.len() { usr_rev_arg = args[index + 1]; index += 2; continue }
   if word == "--xfx-src" and index + 1 < args.len() { xfx_src_arg = args[index + 1]; index += 2; continue }
   if word == "--xfx-rev" and index + 1 < args.len() { xfx_rev_arg = args[index + 1]; index += 2; continue }
   if word == "--evidence" and index + 1 < args.len() { evidence_arg = args[index + 1]; index += 2; continue }
@@ -2281,7 +2372,7 @@ if all_flag or scenarios_arg == "" {
     selected += [name]
   }
 }
-let ns = build_namespace(fp"{namespace_arg}", fp"{usr_src_arg}", fp"{xfx_src_arg}", xfx_rev_arg, evidence_arg)?
+let ns = build_namespace(fp"{namespace_arg}", fp"{usr_src_arg}", usr_rev_arg, fp"{xfx_src_arg}", xfx_rev_arg, evidence_arg)?
 print f"d6 namespace root=$NS admission={admission_name(ns)} xsh={ns.xsh_version} usr={ns.usr_sha} xfx={ns.xfx_sha} xd={ns.xd_sha} fx={ns.fx_sha} usr_xsh={ns.usr_xsh} artifact={ns.artifact_sha} artifact_bytes={ns.artifact_bytes} cache_seeded={ns.cache_seeded}"
 emit(ns, "namespace", "setup", "pins", {admission: admission_name(ns), xsh: ns.xsh_version, usr_sha: ns.usr_sha, xfx_sha: ns.xfx_sha,
      xd_sha: ns.xd_sha, fx_sha: ns.fx_sha, usr_xsh: ns.usr_xsh, artifact_sha: ns.artifact_sha, artifact_bytes: ns.artifact_bytes, target: ns.target.artifact,
