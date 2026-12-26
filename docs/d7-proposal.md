@@ -1,8 +1,11 @@
 # D7 promotion proposal (2026-12-26)
 
 Status: reviewed; the principal authorized steps 1–2 on 2026-12-26 08:25Z (opt-in pilot beside the incumbent
-with rollback). Steps 3+ (default change), G6/G7 and release publication remain owner-gated. **Nothing here
-changes a production default.**
+with rollback). On 2026-12-26 ~14:05Z the principal decided to skip the bounded live-provider turn and keep
+D7 offline-only for now (answer to question 5244e06b): live-provider success, real token/cache numbers and
+native `worker_rollback` with a live provider are deferred by owner decision, not pending; the prepared
+harness stays documented for re-authorization. Steps 3+ (default change), G6/G7 and release publication
+remain owner-gated. **Nothing here changes a production default.**
 The existing usr coordinator with the FX 0.0.21 route remains the default and the rollback. xd stays a
 Tier 2 substrate; usr owns admission, claims, leases and policy; xfx owns the agent turn.
 
@@ -163,8 +166,12 @@ pre-adoption conditions.
    landed usr routes (`1638253b` 8/8, `5d99a40f` 8/8 with `rollback_xfx`; see [d6-pilot](d6-pilot.md)).
 2. No live provider turn ran in D4/D6 (scripted loopback only). The bounded live harness is prepared
    (`dev/pilot.xsh --scenarios live`, `--live-selftest` passes offline; see [d6-pilot](d6-pilot.md)); the
-   principal authorized ONE bounded live turn on an approved route (not ChatGPT subscription), run by the
-   usr captain through the landed usr `xfx-worker` route and its trusted loopback proxy.
+   usr captain's one attempt through the landed usr `xfx-worker` route and its trusted loopback proxy got
+   HTTP 429 `GoUsageLimitError` (OpenCode Go weekly limit, `$0` spent, canary clean). By principal
+   decision (2026-12-26 ~14:05Z, answer to question 5244e06b) the bounded live turn is skipped and D7
+   stays offline-only for now: live-provider success, real token/cache numbers and native
+   `worker_rollback` with a live provider are deferred by owner decision, not pending. The harness stays
+   documented for re-authorization.
 3. Pi worker and macOS host admission were not exercised; real cgroup admission ran on threadripper only.
 4. The durable xd owner is a separate process from `xfx acp`; usr's default-off opt-in xfx-worker route
    (PR #400, usr `1638253b`), native `worker_rollback` (PR #403, `5d99a40f`) and the observation adapter
@@ -182,24 +189,28 @@ pre-adoption conditions.
    usr session record, lease and worktree, keeps acknowledged work, does not replay tools, and equals an
    uninterrupted incumbent run. usr landed the same command natively as `worker_rollback` (PR #403,
    usr `5d99a40f`); `dev/pilot.xsh --scenarios rollback_xfx` exercises it end to end offline on a real
-   `xfx-fallback` session behind usr's trusted-side loopback proxy (see [d6-pilot](d6-pilot.md)), and the
-   real opt-in route run is blocked on the live provider quota. Migration is covered by the
-   backup/adoption and schema frozen cases.
+   `xfx-fallback` session behind usr's trusted-side loopback proxy (see [d6-pilot](d6-pilot.md)), and
+   running it on the real opt-in route with a live provider is deferred by owner decision (see risk 2).
+   Migration is covered by the backup/adoption and schema frozen cases.
 
 ## Recommendation
 
 Proceed in stages, each opt-in and reversible; nothing here flips a default:
 
-1. (authorized 2026-12-26 08:25Z, in progress) usr landed XR-7 (default-off `xfx-worker` route, PR #400
-   `1638253b`; `worker_rollback`, PR #403 `5d99a40f`); xfx `c56bf12` fixes the hard-kill resume; the
-   rollback drill and native `worker_rollback` pass offline in `dev/pilot.xsh` at exact pins. Pending: one
+1. (authorized 2026-12-26 08:25Z; offline parts landed) usr landed XR-7 (default-off `xfx-worker` route,
+   PR #400 `1638253b`; `worker_rollback`, PR #403 `5d99a40f`); xfx `c56bf12` fixes the hard-kill resume;
+   the rollback drill and native `worker_rollback` pass offline in `dev/pilot.xsh` at exact pins. The one
    bounded live-provider turn on an approved route through the real `xfx acp` worker
-   (`dev/pilot.xsh --scenarios live`) plus the durable xd owner path, blocked on the OpenCode Go weekly
-   usage limit.
-2. (authorized 2026-12-26 08:25Z, in progress) Rebuild the xfx artifact from xfx main (c56bf12), re-run the
-   D6 pilot and rollback drill against it and the landed usr route at exact pins, then run the capped
-   opt-in pilot on threadripper beside the incumbent with rollback armed, collecting paired
-   CPU/RSS/token/cache/wake numbers and checkpoint/xd evidence.
+   (`dev/pilot.xsh --scenarios live`) plus the durable xd owner path is skipped by principal decision
+   (2026-12-26 ~14:05Z): D7 stays offline-only for now and the harness stays documented for
+   re-authorization.
+2. (authorized 2026-12-26 08:25Z; offline parts landed) Rebuild the xfx artifact from xfx main (c56bf12),
+   re-run the D6 pilot and rollback drill against it and the landed usr route at exact pins, then run the
+   capped opt-in pilot on threadripper beside the incumbent with rollback armed, collecting paired
+   CPU/RSS/token/cache/wake numbers and checkpoint/xd evidence. Landed offline: the reruns at exact pins
+   (usr `1638253b` 8/8, `5d99a40f` 8/8 with `rollback_xfx`), `rollback_xfx` on threadripper real
+   admission, and paired CPU/peak-memory samples in [d6-pilot](d6-pilot.md); the live-provider parts
+   (real token/cache numbers, native rollback with a live provider) are deferred by the same decision.
 3. Return to the principal with that evidence before proposing any default route change.
 
 ## Independent verification
