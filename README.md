@@ -46,6 +46,7 @@ xsh dev/verify.xsh . "$(git rev-parse HEAD)" # score report of a clean checkout
 sudo env "PATH=$PATH" xsh dev/powercut.xsh DIRECTORY   # Linux, on a disposable machine
 xsh dev/reboot.xsh DIRECTORY                # Linux x86_64 with KVM, restarts a real kernel under load
 xsh dev/shadow.xsh [DIRECTORY]              # replays sanitized usr fleet traces through xd
+xsh dev/pilot.xsh --check-deps              # D6 isolated fleet pilot: real usr, FX and xfx acp on loopback
 xsh dev/bench.xsh
 ```
 
