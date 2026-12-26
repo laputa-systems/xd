@@ -59,11 +59,137 @@ Each scenario asserts its counters (`pilot.same`/`pilot.expect`), including the 
 | `pending_approval` | `Await` on `permit-<sha48>`; owner killed before decision; `xd.xsh signal allow` or `deny` delivered early; allow ran 1, deny ran 0, verdict completed, 0 unapproved runs | usr shell_guard: 1 permission request allow_once; `rule-denied` blocked by usr-hook 1; allow ran, deny ran 0 |
 | `uncertain_effect` | SIGKILL xd owner mid shell; unknown 1; resolve applied -> 1 marker, attempt 1; resolve not-applied -> retry, 2 markers, attempt 2; 0 blind replays | kill FX child and supervisor after side effect: `unknown_or_interrupted`; resume refused; cancel keeps the lease (dirty worktree); marker 1 |
 
+
+## Rollback drill (2026-12-26 follow-up)
+
+`--scenarios rollback` executes the rollback the D7 proposal named as a gap: one usr session (`usrw_...`) in
+one lane worktree, whose pilot turn (real `xfx acp` worker through usr admission, lease and supervisor)
+writes `rollback.txt` and ends `incomplete` (no acceptance line, acknowledged work on disk), then switches
+mid-lane back to the incumbent FX 0.0.21 worker and completes on it. The naive switch is tried first and
+fails closed: usr's `resume` reuses the pilot's native token; where admission allows the launch (macOS),
+FX accepts it and then refuses the xfx session log (`protocol: FX ACP run ended without completing (stop
+reason null)`), and where the shared host's cgroup budget is busy (threadripper), the resume is refused at
+admission. Either way the branch asserts the pilot native session is never reused: `rollback.txt` intact,
+no `finish.txt`, one admission, and (when accepted) no extra model request. The rollback then runs the
+lab-only `rollback` command (below) with a FRESH native session on the incumbent target in the same
+session record, lease and worktree (`attempts` 1 -> 2, one `route_switches` entry whose `previous_native`
+is asserted equal to the pilot native session and whose `to` is `fx`), and continues with a lead prompt
+saying the acknowledged work is kept. The scenario asserts: `rollback.txt` intact, `finish.txt` written
+only by the incumbent, changed paths `["finish.txt","rollback.txt"]`, out of scope `[]`, `succeeded` with
+`ACCEPTANCE: met`, one admission, lease released, 4 model requests (two pilot: the tool write and the
+incomplete final step; two incumbent: the tool write and the acceptance step; the uninterrupted control
+run makes 3; the incumbent prompt carries the rollback lead and the feedback and does not replay the
+pilot tool call), and a final outcome vector equal to an uninterrupted incumbent control run.
+
+Evidence (threadripper x86_64 with real host admission, and macOS arm64):
+
+```
+# threadripper x86_64, admission=real (both branches were observed there: an accepted naive resume that
+# FX refused, and a run where the shared host's cgroup budget was busy and admission refused it)
+d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission=real result=pass
+d6 rollback pilot=pass incumbent=pass naive_resume=refused native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission=real result=pass
+# macOS arm64, admission=off (the naive resume was accepted, then FX refused the xfx session)
+d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission=off result=pass
+```
+
+The naive branch emits what happened: when accepted, `{"accepted":"true","state":"failed","note":"protocol:
+FX ACP run ended without completing (stop reason null)"}` and the branch asserts the failed resume made no
+extra model request (2 pilot requests still); when refused at admission, `{"accepted":"false","state":
+"refused","note":"...host budget busy..."}`; in both cases `rollback.txt` stayed intact, `finish.txt` was
+not written by the naive switch and the session was still one admission.
+
+What needs a usr-side hook. Rollback cannot be done with usr 1ec3e421 alone: `resume` always resumes the
+session's recorded native session, and the pilot native session belongs to xfx. The lab-only hook is a
+parent-only `worker_rollback` command in the copied checkout (commands.xsh, worker_command.xsh, cli.xsh,
+worker_control.xsh, worker_launch.xsh): same preconditions as `resume` (settled, in scope, not active or
+interrupted, attempt limit + extensions respected, incumbent route enabled, pinned and available), then
+`attempts + 1`, a `route_switches` record `{from, to, previous_native, at}` (`previous_native` is the prior
+run's native session id read from its `native.json`; when a failed naive attempt has moved the session
+record to its own run (which has no native record), the hook takes the `native.json` whose sibling job
+record shares the prior job's `fxHome`, which identifies the pilot run and not the rollback run), and
+`worker_launch.refresh`: it writes the
+moving transition, spawns the incumbent target with the usual prompt plus the rollback lead and the
+feedback with NO native token (a fresh upstream session), saves the new process run, and restores the
+record and lease if the launch is refused. Names are `worker_rollback` / `rollback`, with the same
+`CWD SESSION_ID FEEDBACK_FILE` operands as `resume`. The exact patch lives in `dev/pilot.xsh`
+(`ROLLBACK_REFRESH`, `ROLLBACK_CONTROL`, `install_rollback_hook`); the usr captain has it for the usr-side
+route switch.
+
+## Bounded live-provider turn harness (prepared, owner-gated)
+
+`--scenarios live` runs ONE bounded live-provider turn on one prompt (`LIVE_PROMPT`: state the capital of
+France and end with `ACCEPTANCE: met`) through three paths and compares them:
+
+1. the real `xfx acp` artifact under usr admission/lease/supervisor on the `opencode-go` /
+   `deepseek-v4.1-flash` route, with the worker talking only to a loopback broker in the harness process
+   that attaches `Authorization: Bearer <token>` on the upstream hop;
+2. the durable xd owner (`xd_driver`, `xfx.turn`) on the same route, prompt and broker;
+3. the incumbent FX 0.0.21 worker through usr on the same prompt, reading the same token from a 0600 lab
+   file in the lab-only copy of its auth command.
+
+Bounds: both worker labs are the copied usr `fx_worker` pinned to `MAX_STEPS = 1` and `WALL_MS = 90000`
+(the regular pilot labs use 20 steps, 120 s and the writer tools). The xfx worker lab is read-only through
+the xfx root `tools = ["read_file"]` (the lab wrapper answers `hook` with exit 0, so no permission can be
+asked). Released FX 0.0.21 reads a root `tools` list only from profile.json, not from root settings, so
+the incumbent FX lab is made read-only through its settings permission (`edit`, `bash`, `shell`, `terminal`
+all `deny`; `read`, `glob`, `grep` allowed) instead. The xd owner spec is `steps: 1`, `timeout_ms: 90000`,
+`tools: ["read_file"]`, `policy: {read: "allow", "*": "deny"}`, `stop_on_idle`. There are no retries on
+ambiguous effects and the harness waits 120 s per path after a 90 s worker wall. `LIVE_PROMPT` is passed as
+the task brief to both worker labs (stored as the session `task` and written to `brief.txt`; `scope.json`
+holds the editable paths, proof and attempt limit) and is the prompt in the xd spec.
+
+It requires explicit consent (`--authorize-live`) because it spends provider quota, and the principal
+authorized this single bounded check on an already-approved route (not ChatGPT subscription). Token
+handling: `--live-token-file PATH` (mode 0600 enforced, no group/other bits) or the default
+`opencode auth export opencode | jaq -er 'first(.[] | select(.active) | .value.access)'`. The token is
+never written into the evidence or the xfx and xd labs; the incumbent FX lab's lab-only auth command reads
+it from a 0600 file at `home/live-fx/token` (the lab root is `home/<name>`), the only copy inside the
+namespace, which is excluded from the first leak scan and removed and rescanned after the run. The loopback broker adds the bearer only on the
+upstream hop and the worker request is asserted to carry no `Authorization` header; a token canary is
+scanned out of every lab directory and out of the evidence file, and the summary line is asserted to
+contain no token. Upstream defaults to `https://opencode.ai/inference/go/openai/v1`; `--live-upstream URL`
+overrides the broker's upstream and the lab-only incumbent `baseUrl`. `--live-model NAME` overrides the xd
+spec model and the copied usr `GO_MODEL` pin (the named model must be one xfx and the provider know; the
+default is `deepseek-v4.1-flash`). `--usr-rev REV` exports that usr commit from a git checkout (default
+the D6 pin `1ec3e421` when present; without it `--usr-src ~/repos/usr` still exports the pin), so the
+landed usr `xfx-worker` route can be exercised at its exact commit.
+
+`--live-selftest` runs the identical code offline against two scripted loopback upstreams
+(`fixtures/pilot.xsh` `UPSTREAM_SCRIPT`), with a fresh canary token per run, and asserts the plumbing,
+the no-Authorization worker requests, the canary scans, one provider request per path, the three replies
+agreeing on the same text digest, the worker-lab settings bounds (xfx lab `max_agent_steps` 1 and
+`tools` `["read_file"]`; FX lab `max_agent_steps` 1 and permission `edit` and `shell` `deny`), and the
+token-file 0600 guard (a 0644 file is refused, a 0600 file is read). It replaces only the network hop and the FX loopback lab (FX's omlx loopback profile has no auth
+command); the real run keeps the incumbent FX auth command with the token file. Prepared command (the usr
+captain runs the single real call on the landed usr `xfx-worker` route and trusted proxy; this harness
+uses its own loopback broker as the xd-side reference for the same keyless-worker boundary):
+
+```sh
+eval "PATH=$(dev/acquire):$PATH"
+xsh dev/pilot.xsh --scenarios live --namespace ~/tmp/xd-d6/live --authorize-live \
+  --live-token-file ~/tmp/token-0600 --usr-src ~/repos/usr --usr-rev <landed usr commit> \
+  --xfx-src ~/repos/xfx --xfx-rev c56bf126057508af6ba7ef584d0602077ff72c2a \
+  --evidence ~/tmp/xd-d6/live/evidence.jsonl
+```
+
+Selftest evidence (identical code offline, canary token per run):
+
+```
+# macOS arm64
+d6 live pilot=pass incumbent=pass xfx_state=succeeded xd_state=done fx_state=succeeded xfx_requests=1 xd_requests=1 token_leaks=0 admission=off selftest=true result=pass
+# threadripper x86_64, admission=real
+d6 live pilot=pass incumbent=pass xfx_state=succeeded xd_state=done fx_state=succeeded xfx_requests=1 xd_requests=1 token_leaks=0 admission=real selftest=true result=pass
+```
+
 ## Not covered
 
-- A live provider turn: the model is always the scripted loopback server (no credentials spent).
+- A live provider turn in the default scenarios: the model is always the scripted loopback server (no
+  credentials spent); the separate, owner-gated `live` scenario above is prepared for one bounded live
+  turn and is not part of `--all`.
 - The Pi worker and host admission on macOS (its `agent-admit` probe fails there; Linux ran real admission).
 - The durable xd owner inside ACP: `xfx acp` is the worker entrypoint and `xfx.turn` is a separate owner.
-- Resuming an xfx ACP session after SIGKILL: `xfx acp` aborts pending session state only on a clean stop,
-  so usr's resume is accepted but the ACP `session/resume` is refused; recorded honestly above.
+- Resuming an xfx ACP session after SIGKILL with the D6 pin `ecbd186`: its `xfx acp` refuses the pending
+  session, so usr's resume is accepted then fails; xfx `c56bf12` fixes it (`session/resume` records
+  `turn_interrupted` and continues from the committed prefix; `xfx ask --resume` still refuses), and the
+  step-2 rerun repeats the pilot against the rebuilt `c56bf12` artifact and the landed usr route.
 - Reboots, multiple hosts and hostile local users.

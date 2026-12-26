@@ -1,6 +1,8 @@
 # D7 promotion proposal (2026-12-26)
 
-Status: draft for independent review and principal decision. **Nothing here changes a production default.**
+Status: reviewed; the principal authorized steps 1–2 on 2026-12-26 08:25Z (opt-in pilot beside the incumbent
+with rollback). Steps 3+ (default change), G6/G7 and release publication remain owner-gated. **Nothing here
+changes a production default.**
 The existing usr coordinator with the FX 0.0.21 route remains the default and the rollback. xd stays a
 Tier 2 substrate; usr owns admission, claims, leases and policy; xfx owns the agent turn.
 
@@ -154,32 +156,47 @@ pre-adoption conditions.
 
 ## Risks and gaps (resolve or accept before production adoption)
 
-1. `xfx acp` refuses `session/resume` of a session left pending by a hard kill (`protocol` error); usr's
-   resume is accepted then fails. Needs an xfx/usr fix or a documented policy before depending on it.
-2. No live provider turn ran in D4/D6 (scripted loopback only); a tiny bounded live turn through the same
-   real worker is required before production.
+1. ~~`xfx acp` refuses `session/resume` of a session left pending by a hard kill~~: fixed in xfx `c56bf12`
+   (`session/resume` succeeds on the same session, records `turn_interrupted` and continues from the
+   committed prefix without replaying the interrupted provider request or tool; `xfx ask --resume` keeps
+   its refusal). The step-2 rerun repeats the D6 pilot against the rebuilt `c56bf12` artifact and the
+   landed usr route (not run yet at this writing; pins in [d6-pilot](d6-pilot.md) still name the first
+   D6 artifact).
+2. No live provider turn ran in D4/D6 (scripted loopback only). The bounded live harness is prepared
+   (`dev/pilot.xsh --scenarios live`, `--live-selftest` passes offline; see [d6-pilot](d6-pilot.md)); the
+   principal authorized ONE bounded live turn on an approved route (not ChatGPT subscription), run by the
+   usr captain through the landed usr `xfx-worker` route and its trusted loopback proxy.
 3. Pi worker and macOS host admission were not exercised; real cgroup admission ran on threadripper only.
 4. The durable xd owner is a separate process from `xfx acp`; usr's default-off opt-in xfx-worker route
    and observation adapter are not landed in usr main yet (XR-7 in progress).
 5. No head-to-head resource measurement against the incumbent (see Measurements).
 6. D6 ran one host without reboots/multi-host; xd's own reboot/power-cut evidence is separate.
-7. The D6 artifact was built from `ecbd186`; xfx main has since moved to `9a47629` (provider identity,
-   usage alignment). Rebuild the artifact from final xfx main before adoption.
+7. The first D6 artifact was built from `ecbd186`; xfx main moved on (provider identity, usage alignment,
+   subscription, hard-kill resume fix `c56bf12`), and the D6 pilot is re-run against the rebuilt `c56bf12`
+   artifact and the landed usr `xfx-worker` route at exact pins in the step-2 rerun.
 8. Two XSH runtime pins remain in the worker path: xd and xfx share 52c07fac, usr's worker runtime stays
    at 5490e600 until usr bumps it.
-9. Rollback is argued, not drilled: no default changed and the stores are disposable, but the opt-in route
-   and a switch back from it have not been exercised end to end (the route itself is not landed in usr).
-   An executed rollback drill is a pre-adoption condition; migration is covered by the backup/adoption and
-   schema frozen cases.
+9. Rollback: planned, not yet landed. The executed rollback drill (`dev/pilot.xsh --scenarios rollback`,
+   passing on threadripper with real admission and on macOS; see [d6-pilot](d6-pilot.md)) switches a
+   settled lane from the pilot worker to the incumbent FX 0.0.21 with a fresh native session in the same
+   usr session record, lease and worktree, keeps acknowledged work, does not replay tools, and equals an
+   uninterrupted incumbent run. It needed a lab-only usr `worker_rollback` command (same preconditions as
+   `resume`, `attempts + 1`, `route_switches`, fresh native session); that route-switch hook is with the
+   usr captain for the usr-side landing, and the step-2 pilot runs with rollback armed. Migration is
+   covered by the backup/adoption and schema frozen cases.
 
 ## Recommendation
 
 Proceed in stages, each opt-in and reversible; nothing here flips a default:
 
-1. usr lands XR-7 (default-off `xfx-worker` route, observation adapter) and xfx/usr fix or document the
-   SIGKILL-resume behavior; run one bounded live-provider turn through the real `xfx acp` worker.
-2. Rebuild the xfx artifact from xfx main, then run the capped opt-in production pilot beside the
-   incumbent with rollback armed, collecting paired CPU/RSS/token/wake numbers.
+1. (authorized 2026-12-26 08:25Z, in progress) usr lands XR-7 (default-off `xfx-worker` route, observation
+   adapter, trusted loopback provider proxy) and the `worker_rollback` route-switch hook; xfx `c56bf12`
+   fixes the hard-kill resume; run one bounded live-provider turn on an approved route through the real
+   `xfx acp` worker (`dev/pilot.xsh --scenarios live`), plus the durable xd owner path.
+2. (authorized 2026-12-26 08:25Z, in progress) Rebuild the xfx artifact from xfx main (c56bf12), re-run the
+   D6 pilot and rollback drill against it and the landed usr route at exact pins, then run the capped
+   opt-in pilot on threadripper beside the incumbent with rollback armed, collecting paired
+   CPU/RSS/token/cache/wake numbers and checkpoint/xd evidence.
 3. Return to the principal with that evidence before proposing any default route change.
 
 ## Independent verification

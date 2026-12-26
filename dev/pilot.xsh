@@ -3,7 +3,7 @@
 ##!
 ##!   xsh dev/pilot.xsh --check-deps
 ##!   xsh dev/pilot.xsh --namespace DIR [--scenarios a,b,...] [--all] [--evidence FILE]
-##!                    [--usr-src DIR] [--xfx-src DIR] [--xfx-rev REV]
+##!                    [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]
 ##!
 ##! Run it from an xd checkout with the pinned pair on PATH:
 ##!
@@ -34,6 +34,18 @@
 ##!                      permit-<sha48> signalled with xd.xsh after the owner was killed and restarted
 ##!   uncertain_effect   kill the usr worker tree after a shell side effect and observe unknown_or_interrupted;
 ##!                      vs SIGKILL an xd owner mid-shell, unknown effect, xd.xsh resolve applied and not-applied
+##!   rollback           one usr session whose pilot turn acknowledged work, switched mid-lane to the incumbent
+##!                      FX 0.0.21 worker through a lab-only usr `rollback` hook: a fresh native session in the
+##!                      same usr session, lease and worktree completes the lane; compared with an uninterrupted
+##!                      incumbent run. The naive switch (FX resuming the xfx native session) is tried and fails
+##!                      closed first: FX refuses the xfx session log, and usr's `resume` reuses the native token.
+##!   live               (prepared, owner-gated: needs `--authorize-live`) ONE bounded live-provider turn on the
+##!                      same prompt through the real `xfx acp` worker under usr admission, through the durable
+##!                      xd owner (xd_driver), and through the incumbent FX 0.0.21 route. The xfx worker only
+##!                      sees a loopback broker in this process that attaches the credential on the upstream hop;
+##!                      the incumbent reads the same token from a 0600 lab file in its trusted auth command.
+##!                      `--live-selftest` runs the identical path against scripted upstream processes with a
+##!                      canary token. Token canaries are scanned out of every lab and the evidence file.
 ##!
 ##! The incumbent usr worker is the released FX 0.0.21 binary (usr's own pin: sha 689b2a5a on linux-x64,
 ##! dd461d7f on darwin-arm64), configured like usr's bridge-fx test: the copied checkout's policy_data.xsh
@@ -47,8 +59,9 @@
 ##! repositories. Real host admission is used when a lab copy of agent-admit runs in a leaf on this host;
 ##! otherwise USR_ADMISSION=off as usr's own tests do, and each scenario line says which was used.
 ##!
-##! Not covered: a live provider turn (the only model is scripted), the Pi worker, macOS host admission, and
-##! the durable xd path inside ACP (the xd owner is a separate pilot path, not a usr ACP worker).
+##! Not covered by the default scenarios: a live provider turn (the scripted model is all `--all` uses;
+##! `--scenarios live` is the owner-gated exception), the Pi worker, macOS host admission, and the durable
+##! xd path inside ACP (the xd owner is a separate pilot path, not a usr ACP worker).
 ##!
 ##! Each selected scenario prints one line `d6 NAME pilot=pass|fail incumbent=pass|fail ... result=pass|fail`,
 ##! appends JSONL records to the evidence file, and the exit status is 0 only when every selected scenario
@@ -67,7 +80,7 @@ use unix
 use xd.model
 use xd.runtime as xdrt
 
-const SCENARIOS = ["baseline", "coordinator_kill", "worker_disconnect", "duplicate_result", "stale_owner", "pending_approval", "uncertain_effect"]
+const SCENARIOS = ["baseline", "coordinator_kill", "worker_disconnect", "duplicate_result", "stale_owner", "pending_approval", "uncertain_effect", "rollback"]
 const ROUTES = ["codex", "codex-bridge-worker", "fx", "fx-worker", "opencode-go", "openrouter", "vercel-token-pass"]
 const ENABLED = ["fx", "fx-worker", "opencode-go"]
 const XFX_DEFAULT = "ecbd186d4744baf7c41ac82f1482907071f65b92"
@@ -82,7 +95,9 @@ const RULE = r"""#!/bin/sh
 case "$(cat)" in *rule-denied*) printf '%s' '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"d6 lab rule"}}' ;; esac
 """
 const USAGE = """usage: xsh dev/pilot.xsh --check-deps
-       xsh dev/pilot.xsh --namespace DIR [--scenarios a,b,...] [--all] [--evidence FILE] [--usr-src DIR] [--xfx-src DIR] [--xfx-rev REV]"""
+       xsh dev/pilot.xsh --namespace DIR [--scenarios a,b,...] [--all] [--evidence FILE] [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]
+       xsh dev/pilot.xsh --scenarios live --namespace DIR --authorize-live [--live-token-file PATH] [--live-upstream URL]
+                        [--live-model NAME] [--live-selftest] [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]"""
 
 type Said = {code: Int, out: Str, err: Str}
 type Target = {artifact: Str, triple: Str, policy: Str}
@@ -91,7 +106,7 @@ type Ns = {
   xsh: Path, xsh_version: Str, target: Target, usr_sha: Str, xfx_sha: Str, xd_sha: Str, fx_sha: Str, usr_xsh: Str,
   artifact: Path, artifact_sha: Str, artifact_bytes: Int, admission: Str, cache_seeded: Bool, evidence: Path,
 }
-type Lab = {ns: Ns, name: Str, root: Path, checkout: Path, repository: Path, work: Path, state: Path, mode: Str}
+type Lab = {ns: Ns, name: Str, root: Path, checkout: Path, repository: Path, work: Path, state: Path, mode: Str, port: Int}
 type Model = {listener: TcpListener, format: Str, plan: List[pilot.Step], asked: List[Str], held: List[TcpConnection]}
 type Server = {handle: ProcessHandle, input: Int, home: Path, out: Path}
 type Settled = {model: Model, status: Any}
@@ -99,6 +114,20 @@ type Discovery = {owner_id: Str, owner_generation: Int, pid: Int, socket: Str}
 type ProbeView = {id: Str, kind: Str, version: Int, input: Any, checkpoint: Any, cancel_reason: Str?, live: Int, revision: Int}
 type ProbeEffect = {task: Str, number: Int, key: Str, operation: Str, payload: Any, attempt: Int, probe: Int, fence: Int, ticket: Int, note: Str?}
 type ProbeRecord = {generation: Int, identity: Str, view: ProbeView, effect: ProbeEffect}
+
+type HttpIn = {method: Str, target: Str, authorization: Bool, body: Bytes}
+type Broker = {listener: TcpListener, upstream: Str, token: Str, session: Str, requests: List[Any], port: Int}
+type SettledLive = {broker: Broker, status: Any}
+
+const LIVE_PROMPT = "Reply with one short sentence stating the capital of France, then a final line with exactly: ACCEPTANCE: met"
+const LIVE_DEFAULT_UPSTREAM = "https://opencode.ai/inference/go/openai/v1"
+const LIVE_DEFAULT_MODEL = "deepseek-v4.1-flash"
+
+var live_authorize = false
+var live_token_file = ""
+var live_upstream = LIVE_DEFAULT_UPSTREAM
+var live_model = LIVE_DEFAULT_MODEL
+var live_selftest = false
 
 var live_handles: List[ProcessHandle] = []
 var live_labs: List[Lab] = []
@@ -264,7 +293,7 @@ proc owner_admit_probe(ns: Ns) -> Result[Bool, Error] {
   Ok(said.code == 0)
 }
 
-proc build_namespace(dir: Path, usr_src: Path, xfx_src_repo: Path, xfx_rev: Str, evidence_file: Str) -> Result[Ns, Error] {
+proc build_namespace(dir: Path, usr_src: Path, usr_rev: Str, xfx_src_repo: Path, xfx_rev: Str, evidence_file: Str) -> Result[Ns, Error] {
   assert !(dir.exists() ?? false), f"the namespace {dir} already exists; remove it or pick a fresh one"
   let checkout = fs.cwd()?
   assert (checkout / "xd/runtime.xsh").exists() ?? false, "run this from an xd checkout"
@@ -291,10 +320,11 @@ proc build_namespace(dir: Path, usr_src: Path, xfx_src_repo: Path, xfx_rev: Str,
   evidence.write("")
 
   var usr_sha = USR_DEFAULT
+  let usr_wanted = if usr_rev != "" { usr_rev } else { USR_DEFAULT }
   let usr_probe = say(["git", "-C", usr_src.display(), "rev-parse", "--is-inside-work-tree"])?
   if usr_probe.code == 0 and usr_probe.out.trim() == "true" {
-    let pinned = say(["git", "-C", usr_src.display(), "rev-parse", "--verify", USR_DEFAULT + "^{commit}"])?
-    if pinned.code != 0 { usr_sha = (run.text git -C $usr_src rev-parse HEAD).trim() }
+    let pinned = say(["git", "-C", usr_src.display(), "rev-parse", "--verify", usr_wanted + "^{commit}"])?
+    if pinned.code == 0 { usr_sha = pinned.out.trim() } else { usr_sha = (run.text git -C $usr_src rev-parse HEAD).trim() }
     export_tree(usr_src, usr_sha, ["harnesses.json", "bootstrap/xsh-run", "bootstrap/xsh-runtime.lock", "tools/policy",
                                     "tools/subagent-bridge/src", "tools/sync/hosts.json", "dotfiles/base/.fx/hooks.json",
                                     "dotfiles/base/.local/bin/subagent-bridge", "dotfiles/base/.local/bin/agent-admit"], usr)
@@ -453,36 +483,247 @@ proc answer_held(start: Model) -> Result[Model, Error] {
   Ok(Model(listener: start.listener, format: start.format, plan: start.plan, asked: start.asked, held: []))
 }
 
-proc lab_create(ns: Ns, name: Str, port: Int, mode: Str) -> Result[Lab, Error] {
-  let root = ns.home / name
-  let lab = Lab(ns:, name:, root:, checkout: root / "checkout", repository: root / "repository",
-                work: root / "repository/.work/wt/a", state: root / "repository/.work/worker-bridge", mode:)
-  (root / ".local/bin").mkdir()
-  (root / "tmp").mkdir()
-  let _ = fs.copy_tree(ns.usr, lab.checkout, parents: true, overwrite: false, follow_symlinks: false)?
+const ROLLBACK_REFRESH = r"""
+
+## Starts a fresh native session for a settled job on TARGET, with LEAD and NOTE after its usual prompt. A refused launch restores the record and the lease.
+export proc refresh(job: worker_record.Job, target: session_record.Target, lead: Str, note: Str, members: Map[Any], deadline: Int?) -> Result[worker_record.Job, Error] {
+  let session = job.session
+  let held = worktree_lease.holder(job.directory, session.cwd)? == session.id
+  worktree_lease.ensure(job.directory, session.cwd, session.id)?
+  let next = worker_record.save(worker_record.moving(job, target, members: members.set("cancel_requested", null))?)?
+  let prompt = f"{worker_prompt.text(next)}\n{lead}{note}"
+  match turn(next, target, prompt, null, null, deadline) {
+    Ok(ran) => worker_record.save(worker_record.on_process(next, target, ran)?)
+    Err(failure) => {
+      if failure is admission.AdmissionError {
+        let _ = worker_record.save(job)?
+        if !held { let _ = worktree_lease.release(job.directory, session.cwd, session.id)? }
+      }
+      Err(failure)
+    }
+  }
+}
+"""
+
+const ROLLBACK_CONTROL = r"""
+
+const ROLLBACK_LEAD = "ROUTE ROLLBACK CONTINUATION: the previous worker route ended on a settled session. The acknowledged work already in this worktree is kept; continue from it without redoing it. Parent note: "
+
+## Rolls a settled session back to the incumbent route with a fresh native session in the same worktree, lease and session record.
+export proc rollback(given: Str, id: Str, feedback: Str, effect: worker_session.Effect?) -> Result[Map[Any], Error] {
+  let held = hold(given, id)?
+  defer { let _ = session_lock.release(held.lock) }
+  let job = held.job
+  let session = job.session
+  require_continuable(job)?
+  if session.target.executor != .Fx {
+    return Err(worker_session.Refusal.Invalid("The rollback hook supports the FX executor only"))
+  }
+  let observation = worker_session.observe(job)
+  if worker_session.active(observation.state) or observation.state in ["interrupted", "unknown_or_interrupted"] {
+    return Err(worker_session.Refusal.AlreadyRunning(f"Worker run not known complete (state {observation.state})"))
+  }
+  require_settled(job, "rollback")?
+  let attempts = records.integer(job.record, "attempts") ?? 0
+  let allowed = records.integer(records.object(records.field(job.record, "scope")) ?? {}, "attempt_limit") ?? 1
+  if attempts >= allowed + session.extensions { return Err(worker_session.Refusal.AttemptLimit("Task attempt limit reached")) }
+  if !fx_worker.available(session.target) {
+    return Err(worker_session.Refusal.Invalid("The incumbent FX worker is unavailable or not pinned"))
+  }
+  var earlier: List[Any] = []
+  if let Ok(found) = records.field(job.record, "route_switches").require(List[Any]) { earlier = found }
+  var prior_native = ""
+  let prior_execution = records.object(records.field(job.record, "execution")) ?? {}
+  let prior_run = records.object(records.field(prior_execution, "run")) ?? {}
+  let prior_output = records.text(prior_run, "output") ?? ""
+  if prior_output != "" {
+    if let Ok(native) = records.read(fp"{prior_output}.native.json") {
+      prior_native = records.text(records.object(native) ?? {}, "session_id") ?? ""
+    }
+    if prior_native == "" {
+      let prior_job = records.object(records.read(fp"{prior_output}.job.json") ?? null) ?? {}
+      let prior_home = records.text(prior_job, "fxHome") ?? ""
+      if prior_home != "" {
+        if let Ok(entries) = fs.children(fp"{prior_output}".parent()) {
+          for entry in entries {
+            continue when prior_native != ""
+            continue unless entry.name.ends_with(".native.json")
+            let shown = entry.path.display()
+            let job_path = fp"{shown[0..shown.byte_len() - 12]}.job.json"
+            guard let job_record = records.object(records.read(job_path) ?? null) else { continue }
+            continue unless records.text(job_record, "fxHome") == prior_home
+            if let Ok(native) = records.read(entry.path) {
+              let found = records.text(records.object(native) ?? {}, "session_id") ?? ""
+              if found != "" { prior_native = found }
+            }
+          }
+        }
+      }
+    }
+  }
+  let members: Map[Any] = {
+    attempts: attempts + 1,
+    route_switches: earlier + [{from: session_record.backend(session), to: f"{session.target.executor}", previous_native: prior_native, at: records.iso(time.now())?}],
+  }
+  worker_session.announce(effect)?
+  let next = worker_launch.refresh(job, session.target, ROLLBACK_LEAD, feedback, members, admission.budget_deadline()?)?
+  worker_report.admission(next)
+}
+"""
+
+proc install_rollback_hook(lab: Lab) {
+  let src = lab.checkout / "tools/subagent-bridge/src"
+  replace_once(src / "commands.xsh", "Never retry unchanged failures.\"),\n",
+"Never retry unchanged failures.\"),\n  WorkerCommand(name: \"rollback\", cli: \"rollback\", fields: [\"cwd\", \"session_id\", \"feedback\"], example: \"rollback /work/project usrw_12345678-1234-1234-1234-123456789abc feedback.txt\",\n                description: \"Parent ONLY: roll a settled session back to the incumbent worker route with a fresh native session in the same worktree, lease and session record. Never reuses the pilot native session, never touches the worktree.\"),\n")
+  replace_once(src / "worker_command.xsh", "    \"resume\" => worker_control.resume(cwd, id, text(command, \"feedback\"), extension_of(command), null)\n",
+"    \"resume\" => worker_control.resume(cwd, id, text(command, \"feedback\"), extension_of(command), null)\n    \"rollback\" => worker_control.rollback(cwd, id, text(command, \"feedback\"), null)\n")
+  replace_once(src / "cli.xsh", "|resume|cancel|", "|resume|rollback|cancel|")
+  let launch = src / "worker_launch.xsh"
+  launch.write(launch.read_text()? + ROLLBACK_REFRESH)
+  let control = src / "worker_control.xsh"
+  control.write(control.read_text()? + ROLLBACK_CONTROL)
+  Ok(())
+}
+
+proc checkout_copy(lab: Lab) {
+  if lab.checkout.exists() ?? false { let _ = lab.checkout.remove() }
+  let _ = fs.copy_tree(lab.ns.usr, lab.checkout, parents: true, overwrite: false, follow_symlinks: false)?
+  Ok(())
+}
+
+proc patch_loopback(lab: Lab) {
   let pd = lab.checkout / "tools/policy/policy_data.xsh"
-  replace_once(pd, "baseUrl: \"https://opencode.ai/inference/go/openai/v1\"", f"baseUrl: \"http://127.0.0.1:{port}/v1\"")
-  replace_once(pd, "FxGo = \"opencode-go\"", "FxGo = \"omlx\"")
+  replace_once(pd, "baseUrl: \"https://opencode.ai/inference/go/openai/v1\"", f"baseUrl: \"http://127.0.0.1:{lab.port}/v1\"")
   replace_once(lab.checkout / "tools/policy/policy_json.xsh", "auth: {type: \"command\", command: fx.authCommand}", "auth: {type: \"none\"}")
+  Ok(())
+}
+
+proc checkout_base(lab: Lab) -> Result[Path, Error] {
+  checkout_copy(lab)
+  let pd = lab.checkout / "tools/policy/policy_data.xsh"
+  patch_loopback(lab)
+  replace_once(pd, "FxGo = \"opencode-go\"", "FxGo = \"omlx\"")
   replace_once(lab.checkout / "tools/subagent-bridge/src/session_record.xsh", "const FX_WORKER_PROVIDERS = [\"opencode-go\", \"gateway\"]",
                "const FX_WORKER_PROVIDERS = [\"omlx\", \"gateway\"]")
   let fxw = lab.checkout / "tools/subagent-bridge/src/fx_worker.xsh"
   replace_once(fxw, "const PROVIDERS = [\"opencode-go\", GATEWAY]", "const PROVIDERS = [\"omlx\", GATEWAY]")
-  let binary = root / ".local/bin/fx"
+  Ok(pd)
+}
+
+proc checkout_xfx_binary(lab: Lab, pd: Path) {
+  let ns = lab.ns
+  let binary = lab.root / ".local/bin/fx"
+  let wrapper = "#!/bin/sh\ncase \"$1\" in\n  --version) echo 0.0.21; exit 0 ;;\n  hook) exit 0 ;;\nesac\nexec '" + ns.xfx.display() + "/xfx' \"$@\"\n"
+  binary.write(wrapper, mode: 0o755)
+  let digest = hash.digest_file(binary, "sha256")?.hex()
+  replace_once(pd, FX_DIGESTS[ns.target.policy], digest)
+  let fxw = lab.checkout / "tools/subagent-bridge/src/fx_worker.xsh"
+  replace_once(fxw, "  json.decode(json.encode(found)?)?.require(Map[Any])",
+               "  found[\"tools\"] = if request.read_only { [\"read_file\"] } else { [\"read_file\", \"write_file\", \"edit_file\", \"shell\"] }\n  json.decode(json.encode(found)?)?.require(Map[Any])")
+  replace_once(fxw, "const MAX_STEPS = 1000", "const MAX_STEPS = 20")
+  replace_once(fxw, "const WALL_MS = 14400000", "const WALL_MS = 120000")
+  Ok(())
+}
+
+proc checkout_pilot(lab: Lab, hook: Bool) {
+  let pd = checkout_base(lab)?
+  checkout_xfx_binary(lab, pd)
+  if hook { install_rollback_hook(lab) }
+  Ok(())
+}
+
+proc checkout_released_fx(lab: Lab) {
+  let binary = lab.root / ".local/bin/fx"
+  let released = find_fx()?
+  assert released.exists() ?? false, "the released FX 0.0.21 binary is not installed at ~/.local/bin/fx"
+  pilot.expect(hash.digest_file(released, "sha256")?.hex() == FX_DIGESTS[lab.ns.target.policy], "the installed FX binary does not match the 0.0.21 pin for this host")
+  let _ = fs.copy_file(released, binary, overwrite: true, mode: 0o755)?
+  let jaq = find_tool("jaq")?
+  let _ = fs.copy_file(jaq, lab.root / ".local/bin/jaq", overwrite: true, mode: 0o755)?
+  Ok(())
+}
+
+proc checkout_incumbent(lab: Lab, hook: Bool) {
+  let _ = checkout_base(lab)?
+  checkout_released_fx(lab)
+  if hook { install_rollback_hook(lab) }
+  Ok(())
+}
+
+proc patch_live_model(lab: Lab) {
+  if live_model != LIVE_DEFAULT_MODEL {
+    replace_once(lab.checkout / "tools/policy/policy_data.xsh", "const GO_MODEL = \"deepseek-v4.1-flash\"", f"const GO_MODEL = \"{live_model}\"")
+  }
+  Ok(())
+}
+
+proc patch_live_upstream(lab: Lab) {
+  if live_upstream != LIVE_DEFAULT_UPSTREAM {
+    replace_once(lab.checkout / "tools/policy/policy_data.xsh", "baseUrl: \"https://opencode.ai/inference/go/openai/v1\"", f"baseUrl: \"{live_upstream}\"")
+  }
+  Ok(())
+}
+
+proc bound_xfx_worker(lab: Lab) {
+  let fxw = lab.checkout / "tools/subagent-bridge/src/fx_worker.xsh"
+  replace_once(fxw, "  found[\"tools\"] = if request.read_only { [\"read_file\"] } else { [\"read_file\", \"write_file\", \"edit_file\", \"shell\"] }", "  found[\"tools\"] = [\"read_file\"]")
+  replace_once(fxw, "const MAX_STEPS = 20", "const MAX_STEPS = 1")
+  replace_once(fxw, "const WALL_MS = 120000", "const WALL_MS = 90000")
+  Ok(())
+}
+
+proc bound_fx_worker(lab: Lab) {
+  let fxw = lab.checkout / "tools/subagent-bridge/src/fx_worker.xsh"
+  replace_once(fxw, "  let shell = if request.read_only { \"deny\" } else { \"ask\" }", "  let shell = \"deny\"")
+  replace_once(fxw, "  let edit = if request.read_only { \"deny\" } else { \"allow\" }", "  let edit = \"deny\"")
+  replace_once(fxw, "const MAX_STEPS = 1000", "const MAX_STEPS = 1")
+  replace_once(fxw, "const WALL_MS = 14400000", "const WALL_MS = 90000")
+  Ok(())
+}
+
+proc checkout_live_xfx(lab: Lab) {
+  checkout_copy(lab)
+  let pd = lab.checkout / "tools/policy/policy_data.xsh"
+  patch_loopback(lab)
+  checkout_xfx_binary(lab, pd)
+  bound_xfx_worker(lab)
+  patch_live_model(lab)
+  Ok(())
+}
+
+proc checkout_live_fx(lab: Lab) {
+  checkout_copy(lab)
+  checkout_released_fx(lab)
+  bound_fx_worker(lab)
+  patch_live_model(lab)
+  patch_live_upstream(lab)
+  Ok(())
+}
+
+proc find_tool(name: Str) -> Result[Path, Error] {
+  if let Ok(found) = process.which(name) { return Ok(found) }
+  for candidate in [home_dir() / f".local/bin/{name}", fp"/usr/local/bin/{name}", fp"/usr/bin/{name}"] {
+    return Ok(candidate) when candidate.exists() ?? false
+  }
+  fail f"{name} is not on PATH or in ~/.local/bin"
+}
+
+proc lab_create(ns: Ns, name: Str, port: Int, mode: Str) -> Result[Lab, Error] {
+  let root = ns.home / name
+  let lab = Lab(ns:, name:, root:, checkout: root / "checkout", repository: root / "repository",
+                work: root / "repository/.work/wt/a", state: root / "repository/.work/worker-bridge", mode:, port:)
+  (root / ".local/bin").mkdir()
+  (root / "tmp").mkdir()
   if mode == "pilot" {
-    let wrapper = "#!/bin/sh\ncase \"$1\" in\n  --version) echo 0.0.21; exit 0 ;;\n  hook) exit 0 ;;\nesac\nexec '" + ns.xfx.display() + "/xfx' \"$@\"\n"
-    binary.write(wrapper, mode: 0o755)
-    let digest = hash.digest_file(binary, "sha256")?.hex()
-    replace_once(pd, FX_DIGESTS[ns.target.policy], digest)
-    replace_once(fxw, "  json.decode(json.encode(found)?)?.require(Map[Any])",
-                 "  found[\"tools\"] = if request.read_only { [\"read_file\"] } else { [\"read_file\", \"write_file\", \"edit_file\", \"shell\"] }\n  json.decode(json.encode(found)?)?.require(Map[Any])")
-    replace_once(fxw, "const MAX_STEPS = 1000", "const MAX_STEPS = 20")
-    replace_once(fxw, "const WALL_MS = 14400000", "const WALL_MS = 120000")
+    checkout_pilot(lab, false)
+  } else if mode == "incumbent" {
+    checkout_incumbent(lab, false)
+  } else if mode == "live-xfx" {
+    checkout_live_xfx(lab)
+  } else if mode == "live-fx" {
+    checkout_live_fx(lab)
   } else {
-    let released = find_fx()?
-    assert released.exists() ?? false, "the released FX 0.0.21 binary is not installed at ~/.local/bin/fx"
-    released.copy(to: binary)
-    binary.chmod(0o755)
+    fail f"unknown lab mode {mode}"
   }
   (root / ".local/bin/usr-hook").write(RULE, mode: 0o755)
   let harnesses = lab.checkout / "harnesses.json"
@@ -514,12 +755,12 @@ proc bridge_ok(lab: Lab, argv: List[Str]) -> Result[Said, Error] {
   Ok(ran)
 }
 
-proc scope_write(lab: Lab, paths: List[Str], attempts: Int) -> Result[Path, Error] {
+proc scope_write(lab: Lab, paths: List[Str], attempts: Int, brief: Str) -> Result[Path, Error] {
   let base = git_ok(lab.work, ["rev-parse", "HEAD"])?
   let scope = lab.root / "scope.json"
   scope.write(json.encode({base_revision: base, writable_paths: paths, acceptance_proof: "d6 pilot check exits 0",
                            attempt_limit: attempts, stop_on: "scope expansion; new dependency"})?)
-  (lab.root / "brief.txt").write("d6 pilot task\n")
+  (lab.root / "brief.txt").write(brief + "\n")
   Ok(scope)
 }
 
@@ -529,8 +770,8 @@ proc scope_words(lab: Lab, paths: List[Str], attempts: Int) -> Result[Map[Any], 
       stop_on: "scope expansion; new dependency"})
 }
 
-proc start_worker(lab: Lab, paths: List[Str], attempts: Int) -> Result[Str, Error] {
-  let scope = scope_write(lab, paths, attempts)?
+proc start_worker(lab: Lab, paths: List[Str], attempts: Int, brief = "d6 pilot task") -> Result[Str, Error] {
+  let scope = scope_write(lab, paths, attempts, brief)?
   let ran = bridge_ok(lab, ["start", lab.work.display(), "Lane", "worker", scope.display(), (lab.root / "brief.txt").display()])?
   let answer = json.decode(ran.out.trim())?
   pilot.same("the admission", pilot.at(answer, ["status"]), "admitted")
@@ -1644,6 +1885,455 @@ proc scenario_uncertain_effect(ns: Ns) -> Result[Str, Error] {
   Ok(f"d6 uncertain_effect pilot=pass incumbent=pass inc_state=unknown_or_interrupted inc_marker=1 inc_resume_refused=true inc_cancel_released=false pilot_unknown=1 resolved_applied=1 resolved_not_applied=1 applied_markers={applied_ran} retry_markers={retry_ran} blind_replays=0 admission={admission_name(ns)} result=pass")
 }
 
+proc read_http(conn: TcpConnection) -> Result[HttpIn, Error] {
+  var raw = b""
+  while net.parse_request_head(raw)? == null {
+    let part = conn.recv(8192, timeout: 10s)?
+    assert !part.is_empty(), "the broker connection closed before its request head"
+    raw = bytes.concat([raw, part])
+  }
+  guard let head = net.parse_request_head(raw)? else { fail "missing broker request head" }
+  var authorization = false
+  for h in head.headers {
+    if h.name.lower() == "authorization" { authorization = h.value.trim() != "" }
+  }
+  let sizes = [h.value as Int for h in head.headers if h.name.lower() == "content-length"]
+  let wanted = if sizes.is_empty() { 0 } else { sizes[0] }
+  var body = raw[head.consumed..]
+  while body.len() < wanted {
+    let part = conn.recv(65536, timeout: 10s)?
+    assert !part.is_empty(), "the broker connection closed during its request body"
+    body = bytes.concat([body, part])
+  }
+  Ok(HttpIn(method: head.method, target: head.target, authorization:, body: body[0..wanted]))
+}
+
+proc send_reply(conn: TcpConnection, status: Int, content_type: Str, body: Bytes) {
+  let head = f"HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {body.len()}\r\nConnection: close\r\n\r\n"
+  let _ = conn.send(bytes.concat([bytes.from_text(head), body]), timeout: 10s)
+  let _ = conn.close()
+  Ok(())
+}
+
+proc broker_start(upstream: Str, token: Str, session: Str) -> Result[Broker, Error] {
+  let listener = net.listen("127.0.0.1", 0)?
+  Ok(Broker(listener:, upstream:, token:, session:, requests: [], port: listener.port))
+}
+
+proc broker_answer(start: Broker, conn: TcpConnection) -> Result[Map[Any], Error] {
+  let request = read_http(conn)?
+  let path = if let q = request.target.find("?") { request.target[0..q] } else { request.target }
+  let record: Map[Any] = {method: request.method, path: path, worker_authorization: request.authorization, body_len: request.body.len()}
+  if request.method != "POST" or !path.starts_with("/v1/") {
+    send_reply(conn, 404, "application/json", bytes.from_text("{\"error\":\"the live broker serves POST /v1/chat/completions only\"}"))
+    return Ok(record.set("status", 404))
+  }
+  let url = start.upstream + path[3..]
+  let headers = [{name: "Content-Type", value: "application/json"}, {name: "Accept", value: "text/event-stream"},
+                 {name: "Authorization", value: "Bearer " + start.token}, {name: "x-opencode-session", value: start.session}]
+  let response = net.request({method: "POST", url: url, headers: headers, body: request.body, redirects: 0, timeout: 90s, max_body_bytes: 4194304})?
+  let types = [h.value for h in response.headers if h.name.lower() == "content-type"]
+  let content_type = if types.is_empty() { "text/event-stream" } else { types[0] }
+  send_reply(conn, response.status, content_type, response.body)
+  Ok(record.set("status", response.status).set("reply_bytes", response.body.len()))
+}
+
+proc broker_served(start: Broker) -> Result[Broker, Error] {
+  var requests = start.requests
+  loop {
+    match start.listener.accept(timeout: 20ms) {
+      Ok(conn) => { requests += [broker_answer(start, conn)?] }
+      Err(.Timeout {..}) => {
+        return Ok(Broker(listener: start.listener, upstream: start.upstream, token: start.token, session: start.session, requests:, port: start.port))
+      }
+      Err(failure) => { return Err(failure) }
+    }
+  }
+}
+
+proc wait_terminal_broker(lab: Lab, id: Str, start: Broker, limit_ms = 120000) -> Result[SettledLive, Error] {
+  var current = start
+  let deadline = time.now() + limit_ms
+  loop {
+    current = broker_served(current)?
+    let status = status_of(lab, id)?
+    let state = pilot.at(status, ["state"])
+    return Ok(SettledLive(broker: current, status:)) when state not in ["running", "queued"]
+    assert time.now() < deadline, f"the live worker did not end: state {state}"
+    time.sleep(20ms)
+  }
+}
+
+proc wait_terminal_quiet(lab: Lab, id: Str, limit_ms = 120000) -> Result[Any, Error] {
+  let deadline = time.now() + limit_ms
+  loop {
+    let status = status_of(lab, id)?
+    let state = pilot.at(status, ["state"])
+    return Ok(status) when state not in ["running", "queued"]
+    assert time.now() < deadline, f"the live worker did not end: state {state}"
+    time.sleep(100ms)
+  }
+}
+
+proc serve_until_owner_broker(start: Broker, location: Path, limit_ms = 120000) -> Result[Broker, Error] {
+  var current = start
+  let deadline = time.now() + limit_ms
+  while !((location.exists() ?? false) and (location.read_text() ?? "").trim() != "") {
+    current = broker_served(current)?
+    assert time.now() < deadline, "the live xd owner never reported"
+    time.sleep(20ms)
+  }
+  Ok(current)
+}
+
+proc upstream_start(ns: Ns, dir: Path, format: Str, text: Str, count: Int) -> Result[Str, Error] {
+  let plan_path = dir / f"{format}-plan.json"
+  let port_path = dir / f"{format}-port"
+  let log_path = dir / f"{format}-requests.jsonl"
+  let script = dir / "upstream.xsh"
+  script.write(pilot.UPSTREAM_SCRIPT)
+  plan_path.write(json.encode({format: format, text: text, inputs: 12, outputs: 8, count: count})?)
+  var overlay: Map[Str] = {HOME: ns.root.display(), TMPDIR: ns.tmp.display(), PATH: "/usr/bin:/bin"}
+  let values = {key: bytes.from_text(value) for {key, value} in overlay}
+  let argv = [ns.xsh.display(), script.display(), plan_path.display(), port_path.display(), log_path.display()]
+  let child = spawn process.command_argv(argv[0], argv, cwd: dir, env: values, env_clear: true, stdout: dir / f"{format}-out", stderr: dir / f"{format}-err")?
+  live_handles += [child]
+  let deadline = time.now() + 15000
+  loop {
+    let port_text = (port_path.read_text() ?? "").trim()
+    return Ok(f"http://127.0.0.1:{port_text}/v1") when port_text != ""
+    assert time.now() < deadline, f"the scripted upstream {format} never reported its port"
+    time.sleep(20ms)
+  }
+}
+
+proc scan_dir(location: Path, token: Str, skip: List[Str]) -> Result[List[Str], Error] {
+  var hits = []
+  for entry in fs.children(location) ?? { |_| return Ok(hits) } {
+    let shown = entry.path.display()
+    continue when shown in skip
+    if entry.kind == "dir" {
+      hits += scan_dir(entry.path, token, skip)?
+    } else if entry.kind == "file" {
+      let size = fs.stat(entry.path)?.size
+      if size > 0 and size <= 4194304 {
+        if let Ok(text) = entry.path.read_text() {
+          if token in text { hits += [shown] }
+        }
+      }
+    }
+  }
+  Ok(hits)
+}
+
+proc read_token_file(path: Path) -> Result[Str, Error] {
+  let stat = fs.stat(path)?
+  assert stat.mode.bit_and(0o077) == 0, f"the live token file {path} is readable by others; chmod 600 it"
+  let text = path.read_text()?.trim()
+  assert text != "", "the live token file is empty"
+  Ok(text.split("\n")[0].trim())
+}
+
+proc live_token() -> Result[Str, Error] {
+  guard live_token_file == "" else {
+    return read_token_file(fp"{live_token_file}")
+  }
+  let said = say(["/bin/sh", "-c", "opencode auth export opencode | jaq -er 'first(.[] | select(.active) | .value.access)'"])?
+  assert said.code == 0 and said.out.trim() != "", "no live token: pass --live-token-file PATH or sign in with opencode"
+  Ok(said.out.trim())
+}
+
+proc settings_of(lab: Lab, suffix: Str) -> Result[Any, Error] {
+  if let Ok(entries) = fs.children(lab.state) {
+    for entry in entries {
+      continue unless entry.name.ends_with(suffix)
+      if let Ok(settings) = json.read(entry.path / "settings.json") { return Ok(settings) }
+    }
+  }
+  fail "no worker settings.json in the lab state"
+}
+
+proc read_lines(location: Path) -> Result[List[Any], Error] {
+  let text = (location.read_text() ?? "").trim()
+  return Ok([]) when text == ""
+  Ok([json.decode(line)? for line in text.split("\n") if line.trim() != ""])
+}
+
+proc rollback_outcome(status: Any) -> Str {
+  [
+    pilot.at(status, ["state"]), pilot.at(status, ["acceptance_claim"]), pilot.at(status, ["changed_paths"]),
+    pilot.at(status, ["out_of_scope_paths"]), pilot.at(status, ["last_assistant_text"]),
+    pilot.at(status, ["head_unchanged"]), pilot.at(status, ["head_on_lane"]),
+  ].join("|")
+}
+
+proc scenario_rollback(ns: Ns) -> Result[Str, Error] {
+  let paths = ["rollback.txt", "finish.txt"]
+  let plan = [
+    pilot.tool_step("call-write", "write_file", "{\"path\":\"rollback.txt\",\"content\":\"pilot\\n\"}", 10, 5),
+    pilot.final_step("partial: rollback.txt written", 12, 3),
+    pilot.tool_step("call-finish", "write_file", "{\"path\":\"finish.txt\",\"content\":\"done\\n\"}", 10, 5),
+    pilot.final_step("proof\nACCEPTANCE: met", 12, 3),
+  ]
+  let pilot_model = model_start("xfx", plan)?
+  let lab = lab_create(ns, "rb-lane", pilot_model.listener.port, "pilot")?
+  install_rollback_hook(lab)
+  let id = start_worker(lab, paths, 2)?
+  let first = wait_terminal(lab, pilot_model, id)?
+  pilot.same("rollback first-turn state", pilot.at(first.status, ["state"]), "incomplete")
+  pilot.same("rollback first-turn claim", pilot.at(first.status, ["acceptance_claim"]), "missing")
+  pilot.same("rollback first-turn changed", pilot.at(first.status, ["changed_paths"]), "[\"rollback.txt\"]")
+  pilot.same("rollback first-turn file", (lab.work / "rollback.txt").read_text()?.trim(), "pilot")
+  pilot.expect(!((lab.work / "finish.txt").exists() ?? false), "the pilot turn already wrote finish.txt")
+  let pilot_native = native_session(lab, id)?
+  pilot.same("rollback pilot attempts", pilot.at(record_of(lab, id)?, ["attempts"]), "1")
+  pilot.expect(lease_names(lab)?.is_empty(), "the pilot turn left a worktree lease")
+  pilot.same("rollback pilot admissions", f"{session_ids(lab)?.len()}", "1")
+  emit(ns, "rollback", "pilot", "first_turn", {state: "incomplete", claim: "missing", changed: "rollback.txt", native_session: pilot_native})
+
+  let binary = lab.root / ".local/bin/fx"
+  let wrapper_digest = hash.digest_file(binary, "sha256")?.hex()
+  let released = find_fx()?
+  let _ = fs.copy_file(released, binary, overwrite: true, mode: 0o755)?
+  replace_once(lab.checkout / "tools/policy/policy_data.xsh", wrapper_digest, FX_DIGESTS[ns.target.policy])
+  let feedback = lab.root / "feedback.txt"
+  feedback.write("continue on the incumbent from the acknowledged work\n")
+  let naive = bridge(lab, ["resume", lab.repository.display(), id, feedback.display()])?
+  var naive_state = "refused"
+  var naive_note = one_line(ns, naive.err)
+  var base_asked = first.model.asked
+  if naive.code == 0 {
+    let waited = wait_terminal(lab, first.model, id)?
+    naive_state = pilot.at(waited.status, ["state"])
+    naive_note = pilot.at(waited.status, ["error"])
+    pilot.same("naive switch model requests", f"{waited.model.asked.len()}", "2")
+    base_asked = waited.model.asked
+    pilot.expect(naive_state != "succeeded", "the naive switch succeeded on the pilot native session")
+    pilot.same("naive switch kept the file", (lab.work / "rollback.txt").read_text()?.trim(), "pilot")
+    pilot.expect(!((lab.work / "finish.txt").exists() ?? false), "the naive switch wrote finish.txt")
+    pilot.same("naive switch admissions", f"{session_ids(lab)?.len()}", "1")
+    pilot.expect("protocol" in naive_note or "pending" in naive_note, f"the naive switch failed for another reason: {naive_note}")
+  } else {
+    pilot.expect(naive_note != "", "the naive resume was refused without a reason")
+    pilot.same("naive switch kept the file", (lab.work / "rollback.txt").read_text()?.trim(), "pilot")
+    pilot.expect(!((lab.work / "finish.txt").exists() ?? false), "the naive switch wrote finish.txt")
+    pilot.same("naive switch admissions", f"{session_ids(lab)?.len()}", "1")
+  }
+  emit(ns, "rollback", "naive", "resume", {accepted: f"{naive.code == 0}", state: naive_state, note: naive_note})
+
+  checkout_incumbent(lab, true)
+  let rolled = bridge_ok(lab, ["rollback", lab.repository.display(), id, feedback.display()])?
+  let answer = json.decode(rolled.out.trim())?
+  pilot.same("rollback admission", pilot.at(answer, ["status"]), "admitted")
+  let fx_model = Model(listener: first.model.listener, format: "fx", plan:, asked: base_asked, held: first.model.held)
+  let second = wait_terminal(lab, fx_model, id)?
+  pilot.same("rollback final state", pilot.at(second.status, ["state"]), "succeeded")
+  pilot.same("rollback final claim", pilot.at(second.status, ["acceptance_claim"]), "met")
+  pilot.same("rollback final changed", pilot.at(second.status, ["changed_paths"]), "[\"finish.txt\",\"rollback.txt\"]")
+  pilot.same("rollback final out of scope", pilot.at(second.status, ["out_of_scope_paths"]), "[]")
+  pilot.same("rollback final text", pilot.at(second.status, ["last_assistant_text"]), "proof\nACCEPTANCE: met")
+  pilot.same("rollback kept the pilot work", (lab.work / "rollback.txt").read_text()?.trim(), "pilot")
+  pilot.same("rollback wrote the rest", (lab.work / "finish.txt").read_text()?.trim(), "done")
+  let incumbent_native = native_session(lab, id)?
+  pilot.expect(incumbent_native != pilot_native, "the rollback reused the pilot native session")
+  pilot.same("rollback record attempts", pilot.at(record_of(lab, id)?, ["attempts"]), "2")
+  let switches = json.get(record_of(lab, id)?, ["route_switches"], []).require(List[Any])?
+  pilot.same("rollback switches", f"{switches.len()}", "1")
+  pilot.same("rollback switch previous native", pilot.at(switches[0], ["previous_native"]), pilot_native)
+  pilot.same("rollback switch to", pilot.at(switches[0], ["to"]), "fx")
+  pilot.same("rollback admissions", f"{session_ids(lab)?.len()}", "1")
+  pilot.expect(lease_names(lab)?.is_empty(), "the rollback left a worktree lease")
+  pilot.same("rollback model requests", f"{second.model.asked.len()}", "4")
+  pilot.expect(!("\"call-write\"" in second.model.asked[2]), "the incumbent replayed the pilot tool call")
+  pilot.expect("ROUTE ROLLBACK CONTINUATION" in second.model.asked[2], "the incumbent prompt has no rollback lead")
+  pilot.expect("continue on the incumbent" in second.model.asked[2], "the incumbent prompt has no feedback")
+  let outcome = rollback_outcome(second.status)
+  finish_lab(lab)
+  emit(ns, "rollback", "pilot", "rolled_back", {native_session: incumbent_native, attempts: "2", route_switches: f"{switches.len()}",
+       model_requests: f"{second.model.asked.len()}", outcome: outcome})
+
+  let control_plan = [
+    pilot.tool_step("call-write", "write_file", "{\"path\":\"rollback.txt\",\"content\":\"pilot\\n\"}", 10, 5),
+    pilot.tool_step("call-finish", "write_file", "{\"path\":\"finish.txt\",\"content\":\"done\\n\"}", 10, 5),
+    pilot.final_step("proof\nACCEPTANCE: met", 12, 3),
+  ]
+  let control_model = model_start("fx", control_plan)?
+  let control_lab = lab_create(ns, "rb-control", control_model.listener.port, "incumbent")?
+  let control_id = start_worker(control_lab, paths, 2)?
+  let control_end = wait_terminal(control_lab, control_model, control_id)?
+  pilot.same("rollback matches the uninterrupted incumbent", outcome, rollback_outcome(control_end.status))
+  pilot.same("rollback control first file", (control_lab.work / "rollback.txt").read_text()?.trim(), "pilot")
+  pilot.same("rollback control second file", (control_lab.work / "finish.txt").read_text()?.trim(), "done")
+  pilot.expect(lease_names(control_lab)?.is_empty(), "the control left a worktree lease")
+  pilot.same("rollback control admissions", f"{session_ids(control_lab)?.len()}", "1")
+  finish_lab(control_lab)
+  emit(ns, "rollback", "control", "uninterrupted", {outcome: rollback_outcome(control_end.status), model_requests: f"{control_end.model.asked.len()}"})
+  Ok(f"d6 rollback pilot=pass incumbent=pass naive_resume={naive_state} native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission={admission_name(ns)} result=pass")
+}
+
+proc scenario_live(ns: Ns) -> Result[Str, Error] {
+  assert live_authorize, "the live provider scenario needs --authorize-live (explicit owner consent for one bounded live turn)"
+  var token = ""
+  var xfx_upstream = live_upstream
+  var fx_upstream = ""
+  var selftest = live_selftest
+  let selftest_dir = ns.root / "selftest"
+  if selftest {
+    selftest_dir.mkdir()
+    let stamp = hash.sha256(bytes.from_text(f"d6-selftest-{time.now()}-{ns.root}")).hex()
+    token = "selftest-canary-" + stamp[0..16]
+    xfx_upstream = upstream_start(ns, selftest_dir, "xfx", "Paris is the capital of France.\nACCEPTANCE: met", 2)?
+    fx_upstream = upstream_start(ns, selftest_dir, "fx", "Paris is the capital of France.\nACCEPTANCE: met", 1)?
+    let open_file = ns.tmp / "selftest-token-open"
+    open_file.write(token + "\n", mode: 0o644)
+    var refused = false
+    match read_token_file(open_file) {
+      Ok(_) => ()
+      Err(_) => refused = true
+    }
+    let _ = open_file.remove()
+    pilot.expect(refused, "the live token file guard accepted a group/other-readable file")
+    let closed_file = ns.tmp / "selftest-token-closed"
+    closed_file.write(token + "\n", mode: 0o600)
+    pilot.same("selftest token file read", read_token_file(closed_file)?, token)
+    let _ = closed_file.remove()
+  } else {
+    token = live_token()?
+  }
+  let session_seed = hash.sha256(bytes.from_text(f"d6-live-session-{time.now()}")).hex()
+  let proxy_session = session_seed[0..32]
+
+  let broker = broker_start(xfx_upstream, token, proxy_session)?
+  let xlab = lab_create(ns, "live-xfx", broker.port, "live-xfx")?
+  let started_at = time.now()
+  let xid = start_worker(xlab, ["live.txt"], 1, LIVE_PROMPT)?
+  let settled = wait_terminal_broker(xlab, xid, broker, 120000)?
+  let xwall = time.now() - started_at
+  let xstatus = settled.status
+  let xstate = pilot.at(xstatus, ["state"])
+  let xclaim = pilot.at(xstatus, ["acceptance_claim"])
+  let xtext = pilot.at(xstatus, ["last_assistant_text"])
+  let xrequests = settled.broker.requests
+  pilot.same("live xfx backend", pilot.at(xstatus, ["backend"]), "fx")
+  let xoutput = run_output(xlab, xid)?
+  let xreceipt = json.read(fp"{xoutput}")?
+  pilot.same("live xfx receipt reason", pilot.at(xreceipt, ["reason"]), "end_turn")
+  pilot.expect("Paris" in pilot.at(xreceipt, ["final_text"]), "the live xfx receipt has no Paris text")
+  pilot.same("live xfx receipt session", pilot.at(xreceipt, ["session_id"]), native_session(xlab, xid)?)
+  let xerror = pilot.at(xstatus, ["error"])
+  pilot.expect(xstate in ["succeeded", "incomplete"], f"the live xfx turn ended {xstate}: {xerror}")
+  pilot.expect(xrequests.len() == 1, f"the live xfx turn made {xrequests.len()} provider requests, wanted 1")
+  pilot.same("live xfx worker sent no Authorization", pilot.at(xrequests[0], ["worker_authorization"]), "false")
+  pilot.expect("paris" in xtext.lower(), f"the live xfx reply did not name Paris: {xtext.split("\n")[0]}")
+  emit(ns, "live", "xfx", "turn", {state: xstate, claim: xclaim, text_digest: hash.sha256(bytes.from_text(xtext)).hex(),
+       text_first_line: xtext.split("\n")[0], usage: json.get(xstatus, ["usage"], null), requests: "1", wall_ms: f"{xwall}",
+       worker_authorization: "false"})
+
+  let ddir = ns.labs / "live-xd"
+  ddir.mkdir()
+  let workspace = ddir / "work"
+  workspace.mkdir()
+  let fxhome = ddir / "fxhome"
+  fxhome.mkdir()
+  let store = ddir / "live.xd"
+  let session = session_seed[32..64]
+  let spec = ddir / "spec.json"
+  let spec_text = json.encode({home: f"{fxhome}", session: session, prompt: LIVE_PROMPT,
+                               url: f"http://127.0.0.1:{settled.broker.port}/v1/chat/completions", provider: "opencode-go", model: live_model,
+                               effort: "high", steps: 1, timeout_ms: 90000, workspace: f"{workspace}",
+                               tools: ["read_file"], policy: {read: "allow", "*": "deny"}})?
+  spec.write(spec_text + "\n")
+  let knobs = ddir / "knobs.json"
+  let knobs_text = json.encode({stop_on_idle: true, store_path: null, permission_timeout_ms: null})?
+  knobs.write(knobs_text + "\n")
+  let out = ddir / "out.json"
+  let owner_started = time.now()
+  let handle = owner_spawn(ns, ["run", store.display(), spec.display(), knobs.display(), out.display()], ddir / "stdout", ddir / "err")?
+  let after_owner = serve_until_owner_broker(settled.broker, out, 120000)?
+  let owner_wall = time.now() - owner_started
+  let _ = process.wait_timeout([handle], 10s)?
+  let ran = read_json_line(out)?
+  let owner_requests = after_owner.requests[1..]
+  let outcome = json.get(ran, ["outcome"], null)
+  let ostate = pilot.at(ran, ["status"])
+  let overdict = pilot.at(ran, ["verdict"])
+  pilot.same("live xd owner status", ostate, "done")
+  pilot.same("live xd owner verdict", overdict, "completed")
+  pilot.same("live xd stop", pilot.at(outcome, ["stop"]), "end_turn")
+  pilot.expect(owner_requests.len() == 1, f"the live xd turn made {owner_requests.len()} provider requests, wanted 1")
+  pilot.same("live xd owner sent no Authorization", pilot.at(owner_requests[0], ["worker_authorization"]), "false")
+  let otext = pilot.at(outcome, ["text"])
+  pilot.expect("paris" in otext.lower(), f"the live xd reply did not name Paris: {otext.split("\n")[0]}")
+  emit(ns, "live", "xd", "turn", {state: ostate, verdict: overdict, text_digest: hash.sha256(bytes.from_text(otext)).hex(),
+       text_first_line: otext.split("\n")[0], outcome: {stop: pilot.at(outcome, ["stop"]), inputs: pilot.at(outcome, ["inputs"]),
+       outputs: pilot.at(outcome, ["outputs"]), steps: pilot.at(outcome, ["steps"]), usage: json.get(outcome, ["usage"], null)},
+       requests: "1", wall_ms: f"{owner_wall}", worker_authorization: "false"})
+
+  let flab = lab_create(ns, "live-fx", 0, if selftest { "incumbent" } else { "live-fx" })?
+  if selftest {
+    bound_fx_worker(flab)
+    patch_live_model(flab)
+  }
+  let token_path = flab.root / "token"
+  token_path.write(token + "\n", mode: 0o600)
+  let pd = flab.checkout / "tools/policy/policy_data.xsh"
+  replace_once(pd, "token=$(opencode auth export opencode | jaq -er 'first(.[] | select(.active) | .value.access)') || exit 1",
+               f"token=$(cat '{token_path}') || exit 1")
+  if selftest { replace_once(pd, "baseUrl: \"http://127.0.0.1:0/v1\"", f"baseUrl: \"{fx_upstream}\"") }
+  let fx_started = time.now()
+  let fid = start_worker(flab, ["live.txt"], 1, LIVE_PROMPT)?
+  let fstatus = wait_terminal_quiet(flab, fid, 120000)?
+  let fwall = time.now() - fx_started
+  let fstate = pilot.at(fstatus, ["state"])
+  let fclaim = pilot.at(fstatus, ["acceptance_claim"])
+  let ftext = pilot.at(fstatus, ["last_assistant_text"])
+  pilot.same("live fx backend", pilot.at(fstatus, ["backend"]), "fx")
+  let foutput = run_output(flab, fid)?
+  let freceipt = json.read(fp"{foutput}")?.require(Map[Any])?
+  pilot.expect(rx"^[0-9a-f]{32}$".matches(pilot.at(freceipt, ["session_id"])) == false, "the live FX path ran the xfx binary")
+  let ferror = pilot.at(fstatus, ["error"])
+  pilot.expect(fstate in ["succeeded", "incomplete"], f"the live FX turn ended {fstate}: {ferror}")
+  pilot.expect("paris" in ftext.lower(), f"the live FX reply did not name Paris: {ftext.split("\n")[0]}")
+  pilot.same("live claim agreement", xclaim, fclaim)
+  emit(ns, "live", "fx", "turn", {state: fstate, claim: fclaim, text_digest: hash.sha256(bytes.from_text(ftext)).hex(),
+       text_first_line: ftext.split("\n")[0], usage: json.get(fstatus, ["usage"], null), wall_ms: f"{fwall}"})
+
+  let xhits = scan_dir(xlab.root, token, [])?
+  let dhits = scan_dir(ddir, token, [])?
+  let fhits = scan_dir(flab.root, token, [f"{token_path}"])?
+  let _ = token_path.remove()
+  pilot.expect(!(token_path.exists() ?? false), "the live token file was not removed")
+  let fafter = scan_dir(flab.root, token, [])?
+  let evidence_text = ns.evidence.read_text() ?? ""
+  pilot.expect(xhits.is_empty(), f"the live token leaked into the xfx lab: {xhits.join(", ")}")
+  pilot.expect(dhits.is_empty(), f"the live token leaked into the xd owner lab: {dhits.join(", ")}")
+  pilot.expect(fhits.is_empty(), f"the live token leaked into the incumbent lab: {fhits.join(", ")}")
+  pilot.expect(fafter.is_empty(), f"the live token stayed in the incumbent lab: {fafter.join(", ")}")
+  pilot.expect(!(token in evidence_text), "the live token leaked into the evidence file")
+  var selftest_note = ""
+  if selftest {
+    let xlines = read_lines(selftest_dir / "xfx-requests.jsonl")?
+    let flines = read_lines(selftest_dir / "fx-requests.jsonl")?
+    pilot.same("selftest xfx upstream requests", f"{xlines.len()}", "2")
+    pilot.same("selftest fx upstream requests", f"{flines.len()}", "1")
+    pilot.same("selftest xfx upstream authorization", pilot.at(xlines[0], ["authorization"]), "true")
+    pilot.same("selftest fx upstream authorization", pilot.at(flines[0], ["authorization"]), "false")
+    pilot.same("selftest reply agreement xfx-xd", hash.sha256(bytes.from_text(xtext)).hex(), hash.sha256(bytes.from_text(otext)).hex())
+    pilot.same("selftest reply agreement xfx-fx", hash.sha256(bytes.from_text(xtext)).hex(), hash.sha256(bytes.from_text(ftext)).hex())
+    let xfxsettings = settings_of(xlab, ".fx-home")?
+    pilot.same("selftest xfx lab steps", pilot.at(xfxsettings, ["max_agent_steps"]), "1")
+    pilot.same("selftest xfx lab tools", pilot.at(xfxsettings, ["tools"]), "[\"read_file\"]")
+    let fxsettings = settings_of(flab, ".fx-home")?
+    pilot.same("selftest fx lab steps", pilot.at(fxsettings, ["max_agent_steps"]), "1")
+    pilot.same("selftest fx lab edit", pilot.at(fxsettings, ["permission", "edit"]), "deny")
+    pilot.same("selftest fx lab shell", pilot.at(fxsettings, ["permission", "shell"]), "deny")
+    selftest_note = " selftest=true"
+  }
+  let summary = f"d6 live pilot=pass incumbent=pass xfx_state={xstate} xd_state={ostate} fx_state={fstate} xfx_requests={xrequests.len()} xd_requests={owner_requests.len()} token_leaks=0 admission={admission_name(ns)}{selftest_note} result=pass"
+  pilot.expect(!(token in summary), "the live token appeared in the summary line")
+  Ok(summary)
+}
+
 proc run_scenario(ns: Ns, name: Str) -> Result[Str, Error] {
   defer { let _ = cleanup_all() }
   match name {
@@ -1654,6 +2344,8 @@ proc run_scenario(ns: Ns, name: Str) -> Result[Str, Error] {
     "stale_owner" => scenario_stale_owner(ns)
     "pending_approval" => scenario_pending_approval(ns)
     "uncertain_effect" => scenario_uncertain_effect(ns)
+    "rollback" => scenario_rollback(ns)
+    "live" => scenario_live(ns)
     else => fail f"unknown scenario {name}"
   }
 }
@@ -1664,6 +2356,7 @@ var check_only = false
 var namespace_arg = ""
 var usr_src_arg = usr_src_default
 var xfx_src_arg = xfx_src_default
+var usr_rev_arg = ""
 var xfx_rev_arg = ""
 var evidence_arg = ""
 var scenarios_arg = ""
@@ -1676,9 +2369,15 @@ while index < args.len() {
   if word == "--namespace" and index + 1 < args.len() { namespace_arg = args[index + 1]; index += 2; continue }
   if word == "--scenarios" and index + 1 < args.len() { scenarios_arg = args[index + 1]; all_flag = false; index += 2; continue }
   if word == "--usr-src" and index + 1 < args.len() { usr_src_arg = args[index + 1]; index += 2; continue }
+  if word == "--usr-rev" and index + 1 < args.len() { usr_rev_arg = args[index + 1]; index += 2; continue }
   if word == "--xfx-src" and index + 1 < args.len() { xfx_src_arg = args[index + 1]; index += 2; continue }
   if word == "--xfx-rev" and index + 1 < args.len() { xfx_rev_arg = args[index + 1]; index += 2; continue }
   if word == "--evidence" and index + 1 < args.len() { evidence_arg = args[index + 1]; index += 2; continue }
+  if word == "--authorize-live" { live_authorize = true; index += 1; continue }
+  if word == "--live-token-file" and index + 1 < args.len() { live_token_file = args[index + 1]; index += 2; continue }
+  if word == "--live-upstream" and index + 1 < args.len() { live_upstream = args[index + 1]; index += 2; continue }
+  if word == "--live-model" and index + 1 < args.len() { live_model = args[index + 1]; index += 2; continue }
+  if word == "--live-selftest" { live_selftest = true; index += 1; continue }
   eprint $USAGE
   exit 2
 }
@@ -1695,11 +2394,11 @@ if all_flag or scenarios_arg == "" {
 } else {
   for word in scenarios_arg.split(",") {
     let name = word.trim()
-    assert name in SCENARIOS, f"unknown scenario {name}; expected one of {SCENARIOS.join(", ")}"
+    assert name in SCENARIOS or name == "live", f"unknown scenario {name}; expected one of {SCENARIOS.join(", ")} or live"
     selected += [name]
   }
 }
-let ns = build_namespace(fp"{namespace_arg}", fp"{usr_src_arg}", fp"{xfx_src_arg}", xfx_rev_arg, evidence_arg)?
+let ns = build_namespace(fp"{namespace_arg}", fp"{usr_src_arg}", usr_rev_arg, fp"{xfx_src_arg}", xfx_rev_arg, evidence_arg)?
 print f"d6 namespace root=$NS admission={admission_name(ns)} xsh={ns.xsh_version} usr={ns.usr_sha} xfx={ns.xfx_sha} xd={ns.xd_sha} fx={ns.fx_sha} usr_xsh={ns.usr_xsh} artifact={ns.artifact_sha} artifact_bytes={ns.artifact_bytes} cache_seeded={ns.cache_seeded}"
 emit(ns, "namespace", "setup", "pins", {admission: admission_name(ns), xsh: ns.xsh_version, usr_sha: ns.usr_sha, xfx_sha: ns.xfx_sha,
      xd_sha: ns.xd_sha, fx_sha: ns.fx_sha, usr_xsh: ns.usr_xsh, artifact_sha: ns.artifact_sha, artifact_bytes: ns.artifact_bytes, target: ns.target.artifact,
