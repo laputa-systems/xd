@@ -396,6 +396,6 @@ worker_disconnect for the paired comparison.
   refuses a same-target rollback in the lab; see "Step-2 rerun at the landed usr routes" above). Native
   `worker_rollback` is exercised end to end offline on a scripted `xfx-fallback` session by
   `rollback_xfx` above; usr's `a-real-xfx-session-rolls-back-to-fx` (usr #406, `502b1b92`) runs the same
-  drill with the real archive inside usr's own bridge fixture); the same on the real opt-in route with a
+  drill with the real archive inside usr's own bridge fixture; the same on the real opt-in route with a
   live provider is still blocked on the provider quota.
 - Reboots, multiple hosts and hostile local users.
