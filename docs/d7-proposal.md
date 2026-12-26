@@ -180,19 +180,22 @@ pre-adoption conditions.
    passing on threadripper with real admission and on macOS; see [d6-pilot](d6-pilot.md)) switches a
    settled lane from the pilot worker to the incumbent FX 0.0.21 with a fresh native session in the same
    usr session record, lease and worktree, keeps acknowledged work, does not replay tools, and equals an
-   uninterrupted incumbent run. It needed a lab-only usr `worker_rollback` command (same preconditions as
-   `resume`, `attempts + 1`, `route_switches`, fresh native session); that route-switch hook is with the
-   usr captain for the usr-side landing, and the step-2 pilot runs with rollback armed. Migration is
-   covered by the backup/adoption and schema frozen cases.
+   uninterrupted incumbent run. usr landed the same command natively as `worker_rollback` (PR #403,
+   usr `5d99a40f`); `dev/pilot.xsh --scenarios rollback_xfx` exercises it end to end offline on a real
+   `xfx-fallback` session behind usr's trusted-side loopback proxy (see [d6-pilot](d6-pilot.md)), and the
+   real opt-in route run is blocked on the live provider quota. Migration is covered by the
+   backup/adoption and schema frozen cases.
 
 ## Recommendation
 
 Proceed in stages, each opt-in and reversible; nothing here flips a default:
 
-1. (authorized 2026-12-26 08:25Z, in progress) usr lands XR-7 (default-off `xfx-worker` route, observation
-   adapter, trusted loopback provider proxy) and the `worker_rollback` route-switch hook; xfx `c56bf12`
-   fixes the hard-kill resume; run one bounded live-provider turn on an approved route through the real
-   `xfx acp` worker (`dev/pilot.xsh --scenarios live`), plus the durable xd owner path.
+1. (authorized 2026-12-26 08:25Z, in progress) usr landed XR-7 (default-off `xfx-worker` route, PR #400
+   `1638253b`; `worker_rollback`, PR #403 `5d99a40f`); xfx `c56bf12` fixes the hard-kill resume; the
+   rollback drill and native `worker_rollback` pass offline in `dev/pilot.xsh` at exact pins. Pending: one
+   bounded live-provider turn on an approved route through the real `xfx acp` worker
+   (`dev/pilot.xsh --scenarios live`) plus the durable xd owner path, blocked on the OpenCode Go weekly
+   usage limit.
 2. (authorized 2026-12-26 08:25Z, in progress) Rebuild the xfx artifact from xfx main (c56bf12), re-run the
    D6 pilot and rollback drill against it and the landed usr route at exact pins, then run the capped
    opt-in pilot on threadripper beside the incumbent with rollback armed, collecting paired
