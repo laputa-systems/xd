@@ -112,8 +112,10 @@ moving transition, spawns the incumbent target with the usual prompt plus the ro
 feedback with NO native token (a fresh upstream session), saves the new process run, and restores the
 record and lease if the launch is refused. Names are `worker_rollback` / `rollback`, with the same
 `CWD SESSION_ID FEEDBACK_FILE` operands as `resume`. The exact patch lives in `dev/pilot.xsh`
-(`ROLLBACK_REFRESH`, `ROLLBACK_CONTROL`, `install_rollback_hook`); the usr captain has it for the usr-side
-route switch.
+(`ROLLBACK_REFRESH`, `ROLLBACK_CONTROL`, `install_rollback_hook`). usr landed the same command natively as
+`worker_rollback` (usr PR #403); `dev/pilot.xsh` applies the lab-only patch only when the usr source lacks
+native `worker_rollback` (`native_rollback(lab)` checks `proc rollback(` in the copied
+`worker_control.xsh`), so at usr revisions carrying the native command the lab uses it unchanged.
 
 ## Bounded live-provider turn harness (prepared, owner-gated)
 
@@ -217,6 +219,63 @@ the ONE bounded real live-provider turn (the usr captain's first attempt through
 `xfx acp c56bf12` + usr bridge admission + trusted-side proxy got HTTP 429 `GoUsageLimitError`, "OpenCode
 Go usage limit reached (weekly, resets in 1d 14h)"; no other approved credential is reachable, so the
 harness stays prepared with offline selftest evidence only).
+
+## Paired resources (2026-12-26)
+
+`--all` emits one `resources` evidence record per usr worker lab when the scenario ends, read from the
+host cgroup leaf (`/sys/fs/cgroup/experimental/agent/bridge-fx-<nonce>`) before it is dropped: `cpu_ms`
+is the sum of `cpu.stat` `usage_usec` over the lab's worker leaves (worker tree only, not the harness
+process) and `peak_rss_bytes` is the max `memory.peak` over them. `baseline` session records also carry
+`wall_ms` (admission to terminal state) and the reported receipt `usage`. Records appear only when real
+host admission ran (Linux cgroup); on `admission=off` no `resources` record is emitted.
+
+On the shared threadripper host the 4G leaf is sometimes refused while other lanes hold the budget
+(`host budget busy: ... was refused and no worker started`). The first run at this head hit it twice
+(`worker_disconnect` incumbent resume and the `rollback` incumbent launch), so it passed 6/8
+(`worker_disconnect` and `rollback` failed) with that environmental refusal; the harness now retries a launch refused with exactly that message (`bridge_wait`,
+up to 240 s in 5 s steps; no retry after any worker started). The rerun passed 8/8, `code=0`,
+`admission=real`, at the same pins as the step-2 rerun above (xsh 52c07fac, usr 1ec3e421, xfx c56bf12,
+artifact linux-x64 `458d7ea7…`):
+
+```
+d6 baseline pilot=pass incumbent=pass admissions=1,1 duplicate_admissions=0 lease_released=true,true changed=pilot.txt xfx_stop=end_turn steps=20 admission=real result=pass
+d6 coordinator_kill pilot=pass incumbent=pass generations=1->2->3 restarts=2 unknown=1 resolved_not_applied=1 recovered_outcome=calm inc_handoff=ok inc_stale_rejected=1 inc_admissions=1 admission=real result=pass
+d6 worker_disconnect pilot=pass incumbent=pass incumbent_after_kill=failed incumbent_resume_accepted=true incumbent_final=succeeded pilot_after_kill=failed pilot_resume_accepted=true pilot_final=succeeded no_replay=1,1 admissions=1,1 lease_released=true,true admission=real result=pass
+d6 duplicate_result pilot=pass incumbent=pass inc_journal_admitted=1 inc_journal_result=1 inc_launches=2 inc_steers=1 duplicate_admissions=1 repeated_signals=1 differing_signals=1 duplicate_settle=stale accepted_duplicate_effects=0 admissions=1,1 admission=real result=pass
+d6 stale_owner pilot=pass incumbent=pass inc_stale_rejected=2 inc_stale_accepted=0 inc_handoff_refused_alive=1 pilot_fenced=4 pilot_accepted_stale=0 pilot_generations=1->2,1->2 pilot_restarts=1 admission=real result=pass
+d6 pending_approval pilot=pass incumbent=pass inc_permission_requests=1 inc_allow_decisions=1 inc_reject_decisions=0 inc_hook_blocks=1 inc_allow_ran=1 inc_deny_ran=0 pilot_allow_ran=1 pilot_deny_ran=0 pilot_early_signal=delivered,delivered unapproved_runs=0 admission=real result=pass
+d6 uncertain_effect pilot=pass incumbent=pass inc_state=unknown_or_interrupted inc_marker=1 inc_resume_refused=true inc_cancel_released=false pilot_unknown=1 resolved_applied=1 resolved_not_applied=1 applied_markers=1 retry_markers=2 blind_replays=0 admission=real result=pass
+d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission=real result=pass
+```
+
+Paired samples from that run (scripted loopback model; one sample per lab, threadripper x86_64, host
+load ~6–7 during the run):
+
+| Scenario | Lab | Worker | CPU (ms) | Peak memory (MB, bytes/1e6) | Wall (ms) |
+| --- | --- | --- | ---: | ---: | ---: |
+| `baseline` | `a-inc` | incumbent usr + FX 0.0.21 | 158 | 29.0 | 2538 |
+| `baseline` | `a-pilot` | pilot usr + `xfx acp` c56bf12 | 474 | 102.1 | 2382 |
+| `worker_disconnect` | `c-inc` | incumbent | 203 | 30.9 | |
+| `worker_disconnect` | `c-p` | pilot | 638 | 101.8 | |
+| `duplicate_result` | `d-inc` | incumbent | 59 | 17.4 | |
+| `stale_owner` | `e-inc` | incumbent | 134 | 24.7 | |
+| `pending_approval` | `f-inc` | incumbent | 146 | 26.9 | |
+| `uncertain_effect` | `g-inc` | incumbent | 104 | 29.2 | |
+| `rollback` | `rb-lane` | pilot (the rolled-back lane) | 691 | 102.7 | |
+| `rollback` | `rb-control` | uninterrupted incumbent control | 134 | 24.3 | |
+
+What these numbers do and do not say. The pilot worker (`xfx acp` plus its supervisor) uses 3.0–3.1× the
+CPU and 3.3–3.5× the peak memory of the incumbent FX 0.0.21 worker in the two matched single-worker
+comparisons (`baseline`: 474/158 CPU, 102.1/29.0 memory; `worker_disconnect`: 638/203, 101.8/30.9), and its
+baseline wall time is similar (2382 vs 2538 ms, one sample each). The `rollback` row is not a like-for-like
+pair: `rb-lane` sums two launches (the pilot turn and the rolled-back incumbent turn), so its 691 ms CPU,
+102.7 MB and 5.2× CPU over the uninterrupted control are mostly the pilot launch's cost. MB is bytes/1e6
+and `memory.peak` is the cgroup peak (anonymous and page cache), slightly broader than RSS. Tokens are scripted: the loopback
+upstream reports 32 input and 13 output tokens for both baseline turns, cache fields are null, so token
+and cache numbers here only prove the receipt fields are captured, not real provider usage; real
+token/cache numbers need the bounded live turn (blocked on the Go weekly usage limit, see above). Wake
+latency is a store property measured by `dev/bench.xsh` (see `docs/d7-proposal.md` Measurements), not per
+worker lab. These are single samples on a shared host, not a benchmark.
 
 ## Not covered
 
