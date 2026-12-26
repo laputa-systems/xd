@@ -84,17 +84,19 @@ pilot tool call), and a final outcome vector equal to an uninterrupted incumbent
 Evidence (threadripper x86_64 with real host admission, and macOS arm64):
 
 ```
-# threadripper, admission=real (the naive resume was refused at admission because the shared host's
-# cgroup budget was busy; the naive branch asserts either a refusal or an accepted resume that fails)
+# threadripper x86_64, admission=real (both branches were observed there: an accepted naive resume that
+# FX refused, and a run where the shared host's cgroup budget was busy and admission refused it)
+d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission=real result=pass
 d6 rollback pilot=pass incumbent=pass naive_resume=refused native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission=real result=pass
 # macOS arm64, admission=off (the naive resume was accepted, then FX refused the xfx session)
 d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission=off result=pass
 ```
 
-The naive branch emits what happened: on macOS `{"accepted":"true","state":"failed","note":"protocol: FX ACP
-run ended without completing (stop reason null)"}`, on threadripper the admission refusal; in both cases
-`rollback.txt` stayed intact, `finish.txt` was not written by the naive switch and the session was still
-one admission.
+The naive branch emits what happened: when accepted, `{"accepted":"true","state":"failed","note":"protocol:
+FX ACP run ended without completing (stop reason null)"}` and the branch asserts the failed resume made no
+extra model request (2 pilot requests still); when refused at admission, `{"accepted":"false","state":
+"refused","note":"...host budget busy..."}`; in both cases `rollback.txt` stayed intact, `finish.txt` was
+not written by the naive switch and the session was still one admission.
 
 What needs a usr-side hook. Rollback cannot be done with usr 1ec3e421 alone: `resume` always resumes the
 session's recorded native session, and the pilot native session belongs to xfx. The lab-only hook is a
@@ -124,19 +126,24 @@ France and end with `ACCEPTANCE: met`) through three paths and compares them:
 3. the incumbent FX 0.0.21 worker through usr on the same prompt, reading the same token from a 0600 lab
    file in the lab-only copy of its auth command.
 
-Bounds: both worker labs are the copied usr `fx_worker` pinned to `MAX_STEPS = 1`, `WALL_MS = 90000` and
-tools `["read_file"]` (the regular pilot labs use 20 steps, 120 s and the writer tools); the xd owner spec
-is `steps: 1`, `timeout_ms: 90000`, `tools: ["read_file"]`, `stop_on_idle`; there are no retries on
-ambiguous effects and the harness waits 120 s per path after a 90 s worker wall. `LIVE_PROMPT` is the
-brief in both worker labs' `scope.json`/`brief.txt` and the prompt in the xd spec.
+Bounds: both worker labs are the copied usr `fx_worker` pinned to `MAX_STEPS = 1` and `WALL_MS = 90000`
+(the regular pilot labs use 20 steps, 120 s and the writer tools). The xfx worker lab is read-only through
+the xfx root `tools = ["read_file"]` (the lab wrapper answers `hook` with exit 0, so no permission can be
+asked). Released FX 0.0.21 reads a root `tools` list only from profile.json, not from root settings, so
+the incumbent FX lab is made read-only through its settings permission (`edit`, `bash`, `shell`, `terminal`
+all `deny`; `read`, `glob`, `grep` allowed) instead. The xd owner spec is `steps: 1`, `timeout_ms: 90000`,
+`tools: ["read_file"]`, `policy: {read: "allow", "*": "deny"}`, `stop_on_idle`. There are no retries on
+ambiguous effects and the harness waits 120 s per path after a 90 s worker wall. `LIVE_PROMPT` is passed as
+the task brief to both worker labs (stored as the session `task` and written to `brief.txt`; `scope.json`
+holds the editable paths, proof and attempt limit) and is the prompt in the xd spec.
 
 It requires explicit consent (`--authorize-live`) because it spends provider quota, and the principal
 authorized this single bounded check on an already-approved route (not ChatGPT subscription). Token
 handling: `--live-token-file PATH` (mode 0600 enforced, no group/other bits) or the default
 `opencode auth export opencode | jaq -er 'first(.[] | select(.active) | .value.access)'`. The token is
-never written into the evidence or any worker lab; the incumbent FX lab's lab-only auth command reads it
-from a 0600 file at `labs/live-fx/token`, the only copy inside the namespace, which is excluded from the
-first leak scan and removed and rescanned after the run. The loopback broker adds the bearer only on the
+never written into the evidence or the xfx and xd labs; the incumbent FX lab's lab-only auth command reads
+it from a 0600 file at `home/live-fx/token` (the lab root is `home/<name>`), the only copy inside the
+namespace, which is excluded from the first leak scan and removed and rescanned after the run. The loopback broker adds the bearer only on the
 upstream hop and the worker request is asserted to carry no `Authorization` header; a token canary is
 scanned out of every lab directory and out of the evidence file, and the summary line is asserted to
 contain no token. Upstream defaults to `https://opencode.ai/inference/go/openai/v1`; `--live-upstream URL`
@@ -149,8 +156,9 @@ landed usr `xfx-worker` route can be exercised at its exact commit.
 `--live-selftest` runs the identical code offline against two scripted loopback upstreams
 (`fixtures/pilot.xsh` `UPSTREAM_SCRIPT`), with a fresh canary token per run, and asserts the plumbing,
 the no-Authorization worker requests, the canary scans, one provider request per path, the three replies
-agreeing on the same text digest, and the token-file 0600 guard (a 0644 file is refused, a 0600 file is
-read). It replaces only the network hop and the FX loopback lab (FX's omlx loopback profile has no auth
+agreeing on the same text digest, the worker-lab settings bounds (xfx lab `max_agent_steps` 1 and
+`tools` `["read_file"]`; FX lab `max_agent_steps` 1 and permission `edit` and `shell` `deny`), and the
+token-file 0600 guard (a 0644 file is refused, a 0600 file is read). It replaces only the network hop and the FX loopback lab (FX's omlx loopback profile has no auth
 command); the real run keeps the incumbent FX auth command with the token file. Prepared command (the usr
 captain runs the single real call on the landed usr `xfx-worker` route and trusted proxy; this harness
 uses its own loopback broker as the xd-side reference for the same keyless-worker boundary):

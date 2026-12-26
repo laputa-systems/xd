@@ -543,11 +543,14 @@ export proc rollback(given: Str, id: Str, feedback: Str, effect: worker_session.
     if prior_native == "" {
       if let Ok(entries) = fs.children(fp"{prior_output}".parent()) {
         for entry in entries {
-          if entry.name.ends_with(".native.json") {
-            if let Ok(native) = records.read(entry.path) {
-              let found = records.text(records.object(native) ?? {}, "session_id") ?? ""
-              if found != "" { prior_native = found }
-            }
+          continue unless entry.name.ends_with(".native.json")
+          let shown = entry.path.display()
+          let job_path = fp"{shown[0..shown.byte_len() - 12]}.job.json"
+          guard let job_record = records.object(records.read(job_path) ?? null) else { continue }
+          continue unless records.text(job_record, "cwd") == session.cwd
+          if let Ok(native) = records.read(entry.path) {
+            let found = records.text(records.object(native) ?? {}, "session_id") ?? ""
+            if found != "" { prior_native = found }
           }
         }
       }
@@ -666,7 +669,8 @@ proc bound_xfx_worker(lab: Lab) {
 
 proc bound_fx_worker(lab: Lab) {
   let fxw = lab.checkout / "tools/subagent-bridge/src/fx_worker.xsh"
-  replace_once(fxw, "  json.decode(json.encode(found)?)?.require(Map[Any])", "  found[\"tools\"] = [\"read_file\"]\n  json.decode(json.encode(found)?)?.require(Map[Any])")
+  replace_once(fxw, "  let shell = if request.read_only { \"deny\" } else { \"ask\" }", "  let shell = \"deny\"")
+  replace_once(fxw, "  let edit = if request.read_only { \"deny\" } else { \"allow\" }", "  let edit = \"deny\"")
   replace_once(fxw, "const MAX_STEPS = 1000", "const MAX_STEPS = 1")
   replace_once(fxw, "const WALL_MS = 14400000", "const WALL_MS = 90000")
   Ok(())
@@ -2034,6 +2038,16 @@ proc live_token() -> Result[Str, Error] {
   Ok(said.out.trim())
 }
 
+proc settings_of(lab: Lab, suffix: Str) -> Result[Any, Error] {
+  if let Ok(entries) = fs.children(lab.state) {
+    for entry in entries {
+      continue unless entry.name.ends_with(suffix)
+      if let Ok(settings) = json.read(entry.path / "settings.json") { return Ok(settings) }
+    }
+  }
+  fail "no worker settings.json in the lab state"
+}
+
 proc read_lines(location: Path) -> Result[List[Any], Error] {
   let text = (location.read_text() ?? "").trim()
   return Ok([]) when text == ""
@@ -2301,6 +2315,13 @@ proc scenario_live(ns: Ns) -> Result[Str, Error] {
     pilot.same("selftest fx upstream authorization", pilot.at(flines[0], ["authorization"]), "false")
     pilot.same("selftest reply agreement xfx-xd", hash.sha256(bytes.from_text(xtext)).hex(), hash.sha256(bytes.from_text(otext)).hex())
     pilot.same("selftest reply agreement xfx-fx", hash.sha256(bytes.from_text(xtext)).hex(), hash.sha256(bytes.from_text(ftext)).hex())
+    let xfxsettings = settings_of(xlab, ".fx-home")?
+    pilot.same("selftest xfx lab steps", pilot.at(xfxsettings, ["max_agent_steps"]), "1")
+    pilot.same("selftest xfx lab tools", pilot.at(xfxsettings, ["tools"]), "[\"read_file\"]")
+    let fxsettings = settings_of(flab, ".fx-home")?
+    pilot.same("selftest fx lab steps", pilot.at(fxsettings, ["max_agent_steps"]), "1")
+    pilot.same("selftest fx lab edit", pilot.at(fxsettings, ["permission", "edit"]), "deny")
+    pilot.same("selftest fx lab shell", pilot.at(fxsettings, ["permission", "shell"]), "deny")
     selftest_note = " selftest=true"
   }
   let summary = f"d6 live pilot=pass incumbent=pass xfx_state={xstate} xd_state={ostate} fx_state={fstate} xfx_requests={xrequests.len()} xd_requests={owner_requests.len()} token_leaks=0 admission={admission_name(ns)}{selftest_note} result=pass"
