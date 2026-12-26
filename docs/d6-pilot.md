@@ -117,7 +117,12 @@ record and lease if the launch is refused. Names are `worker_rollback` / `rollba
 native `worker_rollback` (`native_rollback(lab)` checks `proc rollback(` in the copied
 `worker_control.xsh`), so at usr revisions carrying the native command the lab uses it unchanged.
 
-## Bounded live-provider turn harness (prepared, owner-gated)
+## Bounded live-provider turn harness (prepared, owner-gated; turn skipped by principal decision)
+
+Status: the principal decided on 2026-12-26 ~14:05Z (answer to question 5244e06b) to skip the bounded live
+turn and keep D7 offline-only for now. The harness remains prepared and documented here for
+re-authorization; live-provider success, real token/cache numbers and native `worker_rollback` with a live
+provider are **deferred by owner decision, not pending**.
 
 `--scenarios live` runs ONE bounded live-provider turn on one prompt (`LIVE_PROMPT`: state the capital of
 France and end with `ACCEPTANCE: met`) through three paths and compares them:
@@ -140,8 +145,9 @@ ambiguous effects and the harness waits 120 s per path after a 90 s worker wall.
 the task brief to both worker labs (stored as the session `task` and written to `brief.txt`; `scope.json`
 holds the editable paths, proof and attempt limit) and is the prompt in the xd spec.
 
-It requires explicit consent (`--authorize-live`) because it spends provider quota, and the principal
-authorized this single bounded check on an already-approved route (not ChatGPT subscription). Token
+It requires explicit consent (`--authorize-live`) because it spends provider quota; the principal had
+authorized this single bounded check on an already-approved route (not ChatGPT subscription) and later
+skipped it (see the status above). Token
 handling: `--live-token-file PATH` (mode 0600 enforced, no group/other bits) or the default
 `opencode auth export opencode | jaq -er 'first(.[] | select(.active) | .value.access)'`. The token is
 never written into the evidence or the xfx and xd labs; the incumbent FX lab's lab-only auth command reads
@@ -212,13 +218,14 @@ d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true at
 code=0
 ```
 
-Still blocked/pending for the complete step-2 record: the native `worker_rollback` end-to-end run on the
-real opt-in `xfx-worker` route with a live provider (the offline `rollback_xfx` lab below exercises the
-native command on a real `xfx-fallback` session; run B at usr `5d99a40f` shows it correctly refusing the
-old lab's same-target rollback), real token/cache numbers and the ONE bounded real live-provider turn (the usr captain's first attempt through the real pinned
+Deferred by principal decision (2026-12-26 ~14:05Z, answer to question 5244e06b; not pending): the
+native `worker_rollback` end-to-end run on the real opt-in `xfx-worker` route with a live provider (the
+offline `rollback_xfx` lab below exercises the native command on a real `xfx-fallback` session; run B at
+usr `5d99a40f` shows the old lab's same-target rollback correctly refused), real token/cache numbers and
+the ONE bounded real live-provider turn. The usr captain's one attempt through the real pinned
 `xfx acp c56bf12` + usr bridge admission + trusted-side proxy got HTTP 429 `GoUsageLimitError`, "OpenCode
-Go usage limit reached (weekly, resets in 1d 14h)"; no other approved credential is reachable, so the
-harness stays prepared with offline selftest evidence only).
+Go usage limit reached (weekly, resets in 1d 14h)", `$0` spent, canary clean; D7 stays offline-only for
+now and the prepared harness stays documented above for re-authorization.
 
 ## Paired resources (2026-12-26)
 
@@ -273,7 +280,7 @@ pair: `rb-lane` sums two launches (the pilot turn and the rolled-back incumbent 
 and `memory.peak` is the cgroup peak (anonymous and page cache), slightly broader than RSS. Tokens are scripted: the loopback
 upstream reports 32 input and 13 output tokens for both baseline turns, cache fields are null, so token
 and cache numbers here only prove the receipt fields are captured, not real provider usage; real
-token/cache numbers need the bounded live turn (blocked on the Go weekly usage limit, see above). Wake
+token/cache numbers would need the bounded live turn, skipped by principal decision (see above). Wake
 latency is a store property measured by `dev/bench.xsh` (see `docs/d7-proposal.md` Measurements), not per
 worker lab. These are single samples on a shared host, not a benchmark.
 
@@ -307,7 +314,8 @@ tier) has `session.target.executor == Xfx` while `plan.fx` is the Fx route, so t
 the pinned FX binary available; `xfx`/`xfx-worker` are not required), and still refuses a session that
 already fell back to `plan.fx` (a Pi-only expert has `plan.fx` null). The lab exercises the native command
 end to end on that route since `rollback_xfx` (below); running it on the real opt-in route with a live
-provider is still blocked on the provider quota. The old `rollback` scenario stays selectable by name and
+provider is deferred by owner decision (the bounded live turn is skipped, see above). The old `rollback`
+scenario stays selectable by name and
 remains the lab-only hook drill at usr revisions without the native command.
 
 Paired samples from runs A and B (scripted loopback model, one sample per lab; MB is bytes/1e6, peak is
@@ -396,6 +404,6 @@ worker_disconnect for the paired comparison.
   refuses a same-target rollback in the lab; see "Step-2 rerun at the landed usr routes" above). Native
   `worker_rollback` is exercised end to end offline on a scripted `xfx-fallback` session by
   `rollback_xfx` above; usr's `a-real-xfx-session-rolls-back-to-fx` (usr #406, `502b1b92`) runs the same
-  drill with the real archive inside usr's own bridge fixture; the same on the real opt-in route with a
-  live provider is still blocked on the provider quota.
+  drill with the real archive inside usr's own bridge fixture); running it on the real opt-in route with
+  a live provider is deferred by owner decision (the bounded live turn is skipped, see above).
 - Reboots, multiple hosts and hostile local users.
