@@ -11,7 +11,7 @@ shared hillclimb tools; compare two reports with their `compare.xsh`. A case tha
 | Group | Prefix | Shows |
 | --- | --- | --- |
 | Reference | `pi_` | The same traces as Pi Durable |
-| State | `s_` | Admission, transitions, ownership, versions, damaged and foreign files, full disk, torn log |
+| State | `s_` | Admission, transitions, ownership, versions, damaged and foreign files, full disk, torn log, macOS flush syscalls |
 | Events | `e_` | Signals, deadlines, joins, cancellation, the gate and visitors that die inside it |
 | Effects | `f_` | Intent, retry, doubt, reconciliation, late answers, compensation |
 | Exploration | `explore_` | Seeded and exhaustive event sequences agree with an independent model after every event, also with overlapping effects and with visitors between a turn and its answer |
@@ -50,7 +50,7 @@ survive in the host page cache, so host power loss and a disk that lies are not 
 
 ## Not covered
 
-- A power cut on macOS. The flush calls are checked, their effect is not: every file-backed xd connection sets `synchronous = FULL`, `fullfsync = ON` and `checkpoint_fullfsync = ON` (`xd/runtime.xsh`), and with the pinned XSH's bundled SQLite 3.54.1 those pragmas make WAL commit and checkpoint syncs issue `fcntl(F_FULLFSYNC)`; a syscall trace on macOS arm64 observed them on every WAL and database sync, while a raw WAL + `synchronous = FULL` control recorded `fsync` only. No test here cuts power to a Mac or discards the unified buffer cache, and a VM disk is a host file, so what the drive keeps rests on SQLite's path and the hardware.
+- A power cut on macOS. The flush calls are checked, their effect is not: every file-backed xd connection sets `synchronous = FULL`, `fullfsync = ON` and `checkpoint_fullfsync = ON` (`xd/runtime.xsh`), and with the pinned XSH's bundled SQLite 3.54.1 those pragmas make WAL commit and checkpoint syncs issue `fcntl(F_FULLFSYNC)`. The frozen case `s_every_writer_is_durable` asserts that on Darwin with a syscall trace (`tests/state.xsh::traced_flushes`, fixtures `fullfsync_store.xsh` and `fullfsync_raw.xsh`): every sync on the database and write-ahead log must be `F_FULLFSYNC` returning 0, plain `fsync` is allowed only on the parent directory, and a raw WAL + `synchronous = FULL` control must record plain `fsync` and no `F_FULLFSYNC`. No test here cuts power to a Mac or discards the unified buffer cache, and a VM disk is a host file, so what the drive keeps rests on SQLite's path and the hardware.
 - Network filesystems, more than one host, hostile local users with write access to the store.
 - Host power loss and a disk that does not keep what it acknowledged: `dev/reboot.xsh` cuts a guest kernel, not the host.
   A real machine reboot is exercised only on Linux x86_64 under KVM, not on arm64 or in CI.
