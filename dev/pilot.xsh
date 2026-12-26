@@ -4,6 +4,7 @@
 ##!   xsh dev/pilot.xsh --check-deps
 ##!   xsh dev/pilot.xsh --namespace DIR [--scenarios a,b,...] [--all] [--evidence FILE]
 ##!                    [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]
+##!                    [--xfx-archive PATH]
 ##!
 ##! Run it from an xd checkout with the pinned pair on PATH:
 ##!
@@ -39,6 +40,16 @@
 ##!                      same usr session, lease and worktree completes the lane; compared with an uninterrupted
 ##!                      incumbent run. The naive switch (FX resuming the xfx native session) is tried and fails
 ##!                      closed first: FX refuses the xfx session log, and usr's `resume` reuses the native token.
+##!                      Selected by `--all` when the usr source has no native `worker_rollback`.
+##!   rollback_xfx       (selected by `--all` when the usr source has native `worker_rollback`) one usr session
+##!                      started on usr's opt-in `xfx-worker` route: an `xfx-fallback` plan on the real `Xfx`
+##!                      target, the pinned `xfx acp` archive under usr's supervisor and trusted-side loopback
+##!                      provider proxy (the lab's `opencode` script is the token source, the scripted model is the
+##!                      upstream). The pilot turn writes `rollback.txt` and ends incomplete; native
+##!                      `worker_rollback` switches the same session, lease and worktree to the incumbent FX 0.0.21
+##!                      route with a fresh native session; the incumbent completes the lane and matches an
+##!                      uninterrupted incumbent control run. Needs `--xfx-archive` (or D6_XFX_ARCHIVE) pointing at
+##!                      the XFX release archive pinned in usr's `tools/sync/xfx.pin.json`.
 ##!   live               (prepared, owner-gated: needs `--authorize-live`) ONE bounded live-provider turn on the
 ##!                      same prompt through the real `xfx acp` worker under usr admission, through the durable
 ##!                      xd owner (xd_driver), and through the incumbent FX 0.0.21 route. The xfx worker only
@@ -63,6 +74,9 @@
 ##! `--scenarios live` is the owner-gated exception), the Pi worker, macOS host admission, and the durable
 ##! xd path inside ACP (the xd owner is a separate pilot path, not a usr ACP worker).
 ##!
+##! With native `worker_rollback` in the usr source, `--all` runs `rollback_xfx` in place of `rollback`; both
+##! stay selectable by name with `--scenarios`.
+##!
 ##! Each selected scenario prints one line `d6 NAME pilot=pass|fail incumbent=pass|fail ... result=pass|fail`,
 ##! appends JSONL records to the evidence file, and the exit status is 0 only when every selected scenario
 ##! passed. Under real host admission each usr worker lab also emits a `resources` record at scenario end
@@ -84,6 +98,7 @@ use xd.model
 use xd.runtime as xdrt
 
 const SCENARIOS = ["baseline", "coordinator_kill", "worker_disconnect", "duplicate_result", "stale_owner", "pending_approval", "uncertain_effect", "rollback"]
+const SCENARIOS_NATIVE = ["baseline", "coordinator_kill", "worker_disconnect", "duplicate_result", "stale_owner", "pending_approval", "uncertain_effect", "rollback_xfx"]
 const ROUTES = ["codex", "codex-bridge-worker", "fx", "fx-worker", "opencode-go", "openrouter", "vercel-token-pass"]
 const ENABLED = ["fx", "fx-worker", "opencode-go"]
 const XFX_DEFAULT = "ecbd186d4744baf7c41ac82f1482907071f65b92"
@@ -99,6 +114,7 @@ case "$(cat)" in *rule-denied*) printf '%s' '{"hookSpecificOutput":{"permissionD
 """
 const USAGE = """usage: xsh dev/pilot.xsh --check-deps
        xsh dev/pilot.xsh --namespace DIR [--scenarios a,b,...] [--all] [--evidence FILE] [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]
+                        [--xfx-archive PATH]
        xsh dev/pilot.xsh --scenarios live --namespace DIR --authorize-live [--live-token-file PATH] [--live-upstream URL]
                         [--live-model NAME] [--live-selftest] [--usr-src DIR] [--usr-rev REV] [--xfx-src DIR] [--xfx-rev REV]"""
 
@@ -135,6 +151,8 @@ var live_selftest = false
 var live_handles: List[ProcessHandle] = []
 var live_labs: List[Lab] = []
 var lab_resources: List[Map[Any]] = []
+var lab_tokens: Map[Str] = {}
+var xfx_archive_arg = ""
 
 proc env_of(name: Str, default: Str) -> Str {
   env.get_or(name, default) ?? default
@@ -329,9 +347,13 @@ proc build_namespace(dir: Path, usr_src: Path, usr_rev: Str, xfx_src_repo: Path,
   if usr_probe.code == 0 and usr_probe.out.trim() == "true" {
     let pinned = say(["git", "-C", usr_src.display(), "rev-parse", "--verify", usr_wanted + "^{commit}"])?
     if pinned.code == 0 { usr_sha = pinned.out.trim() } else { usr_sha = (run.text git -C $usr_src rev-parse HEAD).trim() }
-    export_tree(usr_src, usr_sha, ["harnesses.json", "bootstrap/xsh-run", "bootstrap/xsh-runtime.lock", "tools/policy",
-                                    "tools/subagent-bridge/src", "tools/sync/hosts.json", "dotfiles/base/.fx/hooks.json",
-                                    "dotfiles/base/.local/bin/subagent-bridge", "dotfiles/base/.local/bin/agent-admit"], usr)
+    var exported = ["harnesses.json", "bootstrap/xsh-run", "bootstrap/xsh-runtime.lock", "tools/policy",
+                    "tools/subagent-bridge/src", "tools/sync/hosts.json", "dotfiles/base/.fx/hooks.json",
+                    "dotfiles/base/.local/bin/subagent-bridge", "dotfiles/base/.local/bin/agent-admit"]
+    if say(["git", "-C", usr_src.display(), "cat-file", "-e", f"{usr_sha}:tools/sync/xfx.pin.json"])?.code == 0 {
+      exported += ["tools/sync/xfx.pin.json"]
+    }
+    export_tree(usr_src, usr_sha, exported, usr)
   } else {
     assert (usr_src / "tools/subagent-bridge/src/fx_worker.xsh").exists() ?? false, f"{usr_src} is neither a git checkout nor an exported usr tree"
     usr_sha = ((usr_src / "REV").read_text() ?? "exported").trim()
@@ -629,10 +651,51 @@ proc checkout_xfx_binary(lab: Lab, pd: Path) {
   Ok(())
 }
 
-proc native_rollback(lab: Lab) -> Bool {
-  let control = lab.ns.usr / "tools/subagent-bridge/src/worker_control.xsh"
+proc native_rollback_at(ns: Ns) -> Bool {
+  let control = ns.usr / "tools/subagent-bridge/src/worker_control.xsh"
   let text = control.read_text() ?? ""
   "proc rollback(" in text
+}
+
+proc native_rollback(lab: Lab) -> Bool {
+  native_rollback_at(lab.ns)
+}
+
+proc find_xfx_archive(policy: Str) -> Result[Path, Error] {
+  var wanted = xfx_archive_arg
+  if wanted == "" { wanted = env_of("D6_XFX_ARCHIVE", "") }
+  let path = fp"{wanted}"
+  assert path.exists() ?? false, f"the pinned XFX archive for {policy} is missing at {wanted}; pass --xfx-archive PATH or set D6_XFX_ARCHIVE"
+  Ok(path)
+}
+
+proc checkout_xfx_target(lab: Lab) {
+  let _ = checkout_base(lab)?
+  checkout_released_fx(lab)
+  let pin_path = lab.checkout / "tools/sync/xfx.pin.json"
+  assert pin_path.exists() ?? false, "the copied usr checkout has no tools/sync/xfx.pin.json; rollback_xfx needs a usr revision with the opt-in xfx-worker pin"
+  let pin = json.read(pin_path)?
+  let wanted = pilot.at(pin, ["assets", lab.ns.target.policy, "sha256"])
+  let archive = find_xfx_archive(lab.ns.target.policy)?
+  let digest = hash.digest_file(archive, "sha256")?.hex()
+  pilot.expect(digest == wanted, f"the XFX archive {archive} has sha256 {digest}, not the usr pin {wanted}")
+  let payload = lab.root / ".local/share/buildlib/cache/xfx" / wanted
+  payload.mkdir()
+  let unpacked = say(["tar", "-xJf", archive.display(), "-C", payload.display()])?
+  assert unpacked.code == 0, f"cannot unpack the pinned XFX archive: {one_line_ns(lab.root, unpacked.err)}"
+  (payload / "xfx").chmod(0o755)
+  for name in ["xfx", "bin/xsh", "xsht-config.ini", "src/main.xsh"] {
+    assert (payload / name).exists() ?? false, f"the pinned XFX archive lacks {name}"
+  }
+  let launcher = lab.root / ".local/bin/xfx"
+  launcher.write("#!/bin/sh\nexec '" + (payload / "xfx").display() + "' \"$@\"\n", mode: 0o755)
+  let token = "d6-xfx-canary-" + hash.sha256(bytes.from_text(f"d6-xfx-{time.now()}-{lab.root}")).hex()[0..12]
+  let one = json.encode({opencode: {active: true, value: {access: token}}})?
+  let many = json.encode([{active: true, integrationID: "opencode", value: {type: "oauth", access: token}}])?
+  let script = "#!/bin/sh\ncase \"$*\" in\n  \"auth export opencode\") printf '%s' '" + one + "' ;;\n  \"auth export\") printf '%s' '" + many + "' ;;\n  *) exit 1 ;;\nesac\n"
+  (lab.root / ".local/bin/opencode").write(script, mode: 0o755)
+  lab_tokens[lab.name] = token
+  Ok(())
 }
 
 proc checkout_pilot(lab: Lab, hook: Bool) {
@@ -732,6 +795,8 @@ proc lab_create(ns: Ns, name: Str, port: Int, mode: Str) -> Result[Lab, Error] {
     checkout_live_xfx(lab)
   } else if mode == "live-fx" {
     checkout_live_fx(lab)
+  } else if mode == "xfx" {
+    checkout_xfx_target(lab)
   } else {
     fail f"unknown lab mode {mode}"
   }
@@ -740,6 +805,10 @@ proc lab_create(ns: Ns, name: Str, port: Int, mode: Str) -> Result[Lab, Error] {
   var switches = json.read(harnesses)?.require(Map[Any])?
   for switch_name in ROUTES { switches[switch_name] = switch_name in ENABLED }
   switches["subagent-bridge"] = true
+  if mode == "xfx" {
+    switches["xfx"] = true
+    switches["xfx-worker"] = true
+  }
   harnesses.write(json.encode(switches)?)
   lab.repository.mkdir()
   let _ = git_ok(lab.repository, ["init", "-q", "."])?
@@ -754,9 +823,12 @@ proc lab_create(ns: Ns, name: Str, port: Int, mode: Str) -> Result[Lab, Error] {
 
 proc bridge(lab: Lab, argv: List[Str]) -> Result[Said, Error] {
   let launcher = lab.checkout / "dotfiles/base/.local/bin/subagent-bridge"
-  say(["env", "-i", f"HOME={lab.root}", f"PATH={lab.root}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-       f"TMPDIR={lab.root}/tmp", f"SYNC_XSH_CACHE={lab.ns.cache}/usr-xsh", f"USR_ADMISSION={lab.ns.admission}",
-       f"GIT_CEILING_DIRECTORIES={lab.ns.root}", launcher.display(), @argv])
+  var words = ["env", "-i", f"HOME={lab.root}", f"PATH={lab.root}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+               f"TMPDIR={lab.root}/tmp", f"SYNC_XSH_CACHE={lab.ns.cache}/usr-xsh", f"USR_ADMISSION={lab.ns.admission}",
+               f"GIT_CEILING_DIRECTORIES={lab.ns.root}"]
+  if lab.mode == "xfx" { words += [f"XDG_DATA_HOME={lab.root}/.local/share"] }
+  words += [launcher.display(), @argv]
+  say(words)
 }
 
 proc bridge_wait(lab: Lab, argv: List[Str], limit_ms = 240000) -> Result[Said, Error] {
@@ -828,28 +900,40 @@ proc drop_leaf(name: Str) {
   if leaf.exists() ?? false { let _ = leaf.remove_dir() }
 }
 
+pure worker_leaves(name: Str) -> List[Str] {
+  if name.ends_with(".xfx.json.job.json") {
+    let nonce = name.replace(".xfx.json.job.json", with: "")
+    return [f"bridge-xfx-{nonce}", f"bridge-xfx-proxy-{nonce}"]
+  }
+  if name.ends_with(".fx.json.job.json") {
+    let nonce = name.replace(".fx.json.job.json", with: "")
+    return [f"bridge-fx-{nonce}"]
+  }
+  []
+}
+
 proc lab_resources_of(lab: Lab) -> Map[Any] {
   var cpu_usec = 0
   var peak = 0
   var seen = false
   if lab.state.exists() ?? false {
     for entry in fs.children(lab.state) ?? { |_| return {} } {
-      continue unless entry.name.ends_with(".fx.json.job.json")
-      let nonce = entry.name.replace(".fx.json.job.json", with: "")
-      let leaf = fp"{env_of("USR_ADMISSION_TREE", "/sys/fs/cgroup/experimental")}/agent/bridge-fx-{nonce}"
-      if let Ok(cpu) = (leaf / "cpu.stat").read_text() {
-        for line in cpu.split("\n") {
-          if line.starts_with("usage_usec ") {
-            let fields = line.split(" ")
-            if fields.len() > 1 { cpu_usec += fields[1].trim().parse_int() ?? 0 }
+      for leaf_name in worker_leaves(entry.name) {
+        let leaf = fp"{env_of("USR_ADMISSION_TREE", "/sys/fs/cgroup/experimental")}/agent/{leaf_name}"
+        if let Ok(cpu) = (leaf / "cpu.stat").read_text() {
+          for line in cpu.split("\n") {
+            if line.starts_with("usage_usec ") {
+              let fields = line.split(" ")
+              if fields.len() > 1 { cpu_usec += fields[1].trim().parse_int() ?? 0 }
+            }
           }
+          seen = true
         }
-        seen = true
-      }
-      if let Ok(text) = (leaf / "memory.peak").read_text() {
-        let value = text.trim().parse_int() ?? 0
-        if value > peak { peak = value }
-        seen = true
+        if let Ok(text) = (leaf / "memory.peak").read_text() {
+          let value = text.trim().parse_int() ?? 0
+          if value > peak { peak = value }
+          seen = true
+        }
       }
     }
   }
@@ -864,10 +948,7 @@ proc finish_lab(lab: Lab) {
     lab_resources += [measured.set("lab", lab.name).set("admission", admission_name(lab.ns))]
   }
   for entry in fs.children(lab.state) ?? { |_| return } {
-    if entry.name.ends_with(".fx.json.job.json") {
-      let nonce = entry.name.replace(".fx.json.job.json", with: "")
-      drop_leaf(f"bridge-fx-{nonce}")
-    }
+    for leaf_name in worker_leaves(entry.name) { drop_leaf(leaf_name) }
   }
 }
 
@@ -2248,6 +2329,120 @@ proc scenario_rollback(ns: Ns) -> Result[Str, Error] {
   Ok(f"d6 rollback pilot=pass incumbent=pass naive_resume={naive_state} native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission={admission_name(ns)} result=pass")
 }
 
+proc scenario_rollback_xfx(ns: Ns) -> Result[Str, Error] {
+  assert native_rollback_at(ns), "rollback_xfx needs a usr revision with native worker_rollback"
+  let paths = ["rollback.txt", "finish.txt"]
+  let plan = [
+    pilot.tool_step("call-write", "write_file", "{\"path\":\"rollback.txt\",\"content\":\"pilot\\n\"}", 10, 5),
+    pilot.final_step("partial: rollback.txt written", 12, 3),
+    pilot.tool_step("call-finish", "write_file", "{\"path\":\"finish.txt\",\"content\":\"done\\n\"}", 10, 5),
+    pilot.final_step("proof\nACCEPTANCE: met", 12, 3),
+  ]
+  let pilot_model = model_start("xfx", plan)?
+  let lab = lab_create(ns, "rb-xfx", pilot_model.listener.port, "xfx")?
+  let id = start_worker(lab, paths, 2)?
+  let first = wait_terminal(lab, pilot_model, id)?
+  pilot.same("rollback_xfx pilot backend", pilot.at(first.status, ["backend"]), "xfx")
+  pilot.same("rollback_xfx first-turn state", pilot.at(first.status, ["state"]), "incomplete")
+  pilot.same("rollback_xfx first-turn claim", pilot.at(first.status, ["acceptance_claim"]), "missing")
+  pilot.same("rollback_xfx first-turn changed", pilot.at(first.status, ["changed_paths"]), "[\"rollback.txt\"]")
+  pilot.same("rollback_xfx first-turn file", (lab.work / "rollback.txt").read_text()?.trim(), "pilot")
+  pilot.expect(!((lab.work / "finish.txt").exists() ?? false), "the pilot turn already wrote finish.txt")
+  let pilot_native = native_session(lab, id)?
+  pilot.same("rollback_xfx pilot native length", f"{pilot_native.count_chars()}", "32")
+  let first_record = record_of(lab, id)?
+  pilot.same("rollback_xfx plan kind", pilot.at(first_record, ["plan", "kind"]), "xfx-fallback")
+  pilot.same("rollback_xfx plan xfx provider", pilot.at(first_record, ["plan", "xfx", "provider"]), "opencode-go")
+  pilot.same("rollback_xfx plan fx provider", pilot.at(first_record, ["plan", "fx", "provider"]), "omlx")
+  pilot.same("rollback_xfx pilot executor", pilot.at(first_record, ["execution", "executor"]), "xfx")
+  pilot.same("rollback_xfx pilot attempts", pilot.at(first_record, ["attempts"]), "1")
+  pilot.expect(lease_names(lab)?.is_empty(), "the pilot turn left a worktree lease")
+  pilot.same("rollback_xfx pilot admissions", f"{session_ids(lab)?.len()}", "1")
+  let xfx_output = run_output(lab, id)?
+  let xfx_job = json.read(fp"{xfx_output}.job.json")?
+  pilot.same("rollback_xfx pilot provider", pilot.at(xfx_job, ["selection", "provider"]), "opencode-go")
+  let xfx_nonce = pilot.at(xfx_job, ["nonce"])
+  pilot.same("rollback_xfx proxy leaf", pilot.at(xfx_job, ["proxy", "leaf"]), f"bridge-xfx-proxy-{xfx_nonce}")
+  let proxy_port = pilot.at(xfx_job, ["proxy", "port"])
+  pilot.expect(proxy_port != "" and proxy_port != f"{pilot_model.listener.port}", "the xfx worker has no trusted-side proxy before the model")
+  let xfx_home = pilot.at(xfx_job, ["fxHome"])
+  let xfx_settings_text = fp"{xfx_home}/settings.json".read_text()?
+  let xfx_settings = json.decode(xfx_settings_text)?
+  pilot.same("rollback_xfx worker auth", pilot.at(xfx_settings, ["providers", "opencode-go", "auth", "type"]), "none")
+  pilot.same("rollback_xfx worker url", pilot.at(xfx_settings, ["providers", "opencode-go", "base_url"]), f"http://127.0.0.1:{proxy_port}/v1")
+  let canary = lab_tokens.get(lab.name) ?? ""
+  pilot.expect(canary != "", "the lab recorded no token canary")
+  pilot.expect(!(canary in xfx_settings_text), "the xfx worker token leaked into its settings")
+  pilot.expect(!(canary in fp"{xfx_output}.job.json".read_text()?), "the xfx worker token leaked into its job record")
+  pilot.expect(!(canary in json.encode(first_record)?), "the xfx worker token leaked into the session record")
+  emit(ns, "rollback_xfx", "pilot", "first_turn", {state: "incomplete", claim: "missing", changed: "rollback.txt", native_session: pilot_native, backend: "xfx", plan: "xfx-fallback"})
+
+  let feedback = lab.root / "feedback.txt"
+  feedback.write("continue on the incumbent from the acknowledged work\n")
+  let rolled = bridge_ok(lab, ["rollback", lab.repository.display(), id, feedback.display()])?
+  let answer = json.decode(rolled.out.trim())?
+  pilot.same("rollback_xfx admission", pilot.at(answer, ["status"]), "admitted")
+  pilot.same("rollback_xfx backend after switch", pilot.at(answer, ["backend"]), "fx")
+  let fx_model = Model(listener: first.model.listener, format: "fx", plan:, asked: first.model.asked, held: first.model.held)
+  let second = wait_terminal(lab, fx_model, id)?
+  pilot.same("rollback_xfx final state", pilot.at(second.status, ["state"]), "succeeded")
+  pilot.same("rollback_xfx final claim", pilot.at(second.status, ["acceptance_claim"]), "met")
+  pilot.same("rollback_xfx final changed", pilot.at(second.status, ["changed_paths"]), "[\"finish.txt\",\"rollback.txt\"]")
+  pilot.same("rollback_xfx final out of scope", pilot.at(second.status, ["out_of_scope_paths"]), "[]")
+  pilot.same("rollback_xfx final text", pilot.at(second.status, ["last_assistant_text"]), "proof\nACCEPTANCE: met")
+  pilot.same("rollback_xfx final backend", pilot.at(second.status, ["backend"]), "fx")
+  pilot.same("rollback_xfx kept the pilot work", (lab.work / "rollback.txt").read_text()?.trim(), "pilot")
+  pilot.same("rollback_xfx wrote the rest", (lab.work / "finish.txt").read_text()?.trim(), "done")
+  let incumbent_native = native_session(lab, id)?
+  pilot.expect(incumbent_native != "" and incumbent_native != pilot_native, "the rollback reused the pilot native session")
+  let record = record_of(lab, id)?
+  pilot.same("rollback_xfx record attempts", pilot.at(record, ["attempts"]), "2")
+  pilot.same("rollback_xfx record backend", pilot.at(record, ["backend"]), "fx")
+  pilot.same("rollback_xfx record executor", pilot.at(record, ["execution", "executor"]), "fx")
+  pilot.same("rollback_xfx record plan kind", pilot.at(record, ["plan", "kind"]), "xfx-fallback")
+  let switches = json.get(record, ["route_switches"], []).require(List[Any])?
+  pilot.same("rollback_xfx switches", f"{switches.len()}", "1")
+  pilot.same("rollback_xfx switch from", pilot.at(switches[0], ["from"]), "xfx")
+  pilot.same("rollback_xfx switch to", pilot.at(switches[0], ["to"]), "fx")
+  pilot.same("rollback_xfx switch previous native", pilot.at(switches[0], ["previous_native"]), pilot_native)
+  pilot.same("rollback_xfx admissions", f"{session_ids(lab)?.len()}", "1")
+  pilot.expect(lease_names(lab)?.is_empty(), "the rollback left a worktree lease")
+  pilot.same("rollback_xfx model requests", f"{second.model.asked.len()}", "4")
+  pilot.expect(!("\"call-write\"" in second.model.asked[2]), "the incumbent replayed the pilot tool call")
+  pilot.expect("ROUTE ROLLBACK CONTINUATION" in second.model.asked[2], "the incumbent prompt has no rollback lead")
+  pilot.expect("continue on the incumbent" in second.model.asked[2], "the incumbent prompt has no feedback")
+  let incumbent_output = run_output(lab, id)?
+  let incumbent_job = json.read(fp"{incumbent_output}.job.json")?
+  pilot.same("rollback_xfx incumbent provider", pilot.at(incumbent_job, ["selection", "provider"]), "omlx")
+  pilot.same("rollback_xfx incumbent fresh session", pilot.at(incumbent_job, ["resume"]), "")
+  pilot.expect("ROUTE ROLLBACK CONTINUATION" in pilot.at(incumbent_job, ["prompt"]), "the incumbent job prompt has no rollback lead")
+  pilot.expect(!(canary in fp"{incumbent_output}.job.json".read_text()?), "the token leaked into the incumbent job record")
+  let again = bridge(lab, ["rollback", lab.repository.display(), id, feedback.display()])?
+  pilot.expect(again.code != 0 and ("already on the incumbent FX route" in again.err or "Task attempt limit reached" in again.err),
+               f"a second rollback was not refused: {one_line(ns, again.err)}")
+  let outcome = rollback_outcome(second.status)
+  finish_lab(lab)
+  emit(ns, "rollback_xfx", "pilot", "rolled_back", {native_session: incumbent_native, attempts: "2", route_switches: "1",
+       model_requests: f"{second.model.asked.len()}", outcome: outcome, backend: "fx"})
+
+  let control_plan = [
+    pilot.tool_step("call-write", "write_file", "{\"path\":\"rollback.txt\",\"content\":\"pilot\\n\"}", 10, 5),
+    pilot.tool_step("call-finish", "write_file", "{\"path\":\"finish.txt\",\"content\":\"done\\n\"}", 10, 5),
+    pilot.final_step("proof\nACCEPTANCE: met", 12, 3),
+  ]
+  let control_model = model_start("fx", control_plan)?
+  let control_lab = lab_create(ns, "rb-xfx-control", control_model.listener.port, "incumbent")?
+  let control_id = start_worker(control_lab, paths, 2)?
+  let control_end = wait_terminal(control_lab, control_model, control_id)?
+  pilot.same("rollback_xfx matches the uninterrupted incumbent", outcome, rollback_outcome(control_end.status))
+  pilot.same("rollback_xfx control first file", (control_lab.work / "rollback.txt").read_text()?.trim(), "pilot")
+  pilot.same("rollback_xfx control second file", (control_lab.work / "finish.txt").read_text()?.trim(), "done")
+  pilot.expect(lease_names(control_lab)?.is_empty(), "the control left a worktree lease")
+  finish_lab(control_lab)
+  emit(ns, "rollback_xfx", "control", "uninterrupted", {outcome: rollback_outcome(control_end.status), model_requests: f"{control_end.model.asked.len()}"})
+  Ok(f"d6 rollback_xfx pilot=pass incumbent=pass plan=xfx-fallback native_rollback=accepted target=xfx->fx attempts=1->2 route_switches=1 previous_native=xfx_native model_requests=4 control=equal admission={admission_name(ns)} result=pass")
+}
+
 proc scenario_live(ns: Ns) -> Result[Str, Error] {
   assert live_authorize, "the live provider scenario needs --authorize-live (explicit owner consent for one bounded live turn)"
   var token = ""
@@ -2422,6 +2617,7 @@ proc run_scenario(ns: Ns, name: Str) -> Result[Str, Error] {
     "pending_approval" => scenario_pending_approval(ns)
     "uncertain_effect" => scenario_uncertain_effect(ns)
     "rollback" => scenario_rollback(ns)
+    "rollback_xfx" => scenario_rollback_xfx(ns)
     "live" => scenario_live(ns)
     else => fail f"unknown scenario {name}"
   }
@@ -2449,6 +2645,7 @@ while index < args.len() {
   if word == "--usr-rev" and index + 1 < args.len() { usr_rev_arg = args[index + 1]; index += 2; continue }
   if word == "--xfx-src" and index + 1 < args.len() { xfx_src_arg = args[index + 1]; index += 2; continue }
   if word == "--xfx-rev" and index + 1 < args.len() { xfx_rev_arg = args[index + 1]; index += 2; continue }
+  if word == "--xfx-archive" and index + 1 < args.len() { xfx_archive_arg = args[index + 1]; index += 2; continue }
   if word == "--evidence" and index + 1 < args.len() { evidence_arg = args[index + 1]; index += 2; continue }
   if word == "--authorize-live" { live_authorize = true; index += 1; continue }
   if word == "--live-token-file" and index + 1 < args.len() { live_token_file = args[index + 1]; index += 2; continue }
@@ -2465,17 +2662,17 @@ if namespace_arg == "" {
   eprint $USAGE
   exit 2
 }
+let ns = build_namespace(fp"{namespace_arg}", fp"{usr_src_arg}", usr_rev_arg, fp"{xfx_src_arg}", xfx_rev_arg, evidence_arg)?
 var selected: List[Str] = []
 if all_flag or scenarios_arg == "" {
-  selected = SCENARIOS
+  selected = if native_rollback_at(ns) { SCENARIOS_NATIVE } else { SCENARIOS }
 } else {
   for word in scenarios_arg.split(",") {
     let name = word.trim()
-    assert name in SCENARIOS or name == "live", f"unknown scenario {name}; expected one of {SCENARIOS.join(", ")} or live"
+    assert name in SCENARIOS or name in SCENARIOS_NATIVE or name == "live", f"unknown scenario {name}; expected one of {SCENARIOS.join(", ")}, rollback_xfx or live"
     selected += [name]
   }
 }
-let ns = build_namespace(fp"{namespace_arg}", fp"{usr_src_arg}", usr_rev_arg, fp"{xfx_src_arg}", xfx_rev_arg, evidence_arg)?
 print f"d6 namespace root=$NS admission={admission_name(ns)} xsh={ns.xsh_version} usr={ns.usr_sha} xfx={ns.xfx_sha} xd={ns.xd_sha} fx={ns.fx_sha} usr_xsh={ns.usr_xsh} artifact={ns.artifact_sha} artifact_bytes={ns.artifact_bytes} cache_seeded={ns.cache_seeded}"
 emit(ns, "namespace", "setup", "pins", {admission: admission_name(ns), xsh: ns.xsh_version, usr_sha: ns.usr_sha, xfx_sha: ns.xfx_sha,
      xd_sha: ns.xd_sha, fx_sha: ns.fx_sha, usr_xsh: ns.usr_xsh, artifact_sha: ns.artifact_sha, artifact_bytes: ns.artifact_bytes, target: ns.target.artifact,

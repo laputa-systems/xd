@@ -213,9 +213,9 @@ code=0
 ```
 
 Still blocked/pending for the complete step-2 record: the native `worker_rollback` end-to-end run on the
-real opt-in `xfx-worker` route (run B at usr `5d99a40f` shows the command correctly refusing the lab's
-same-target rollback; the usr captain's opt-in pilot is where that run is to happen, not yet run), real
-token/cache numbers and the ONE bounded real live-provider turn (the usr captain's first attempt through the real pinned
+real opt-in `xfx-worker` route with a live provider (the offline `rollback_xfx` lab below exercises the
+native command on a real `xfx-fallback` session; run B at usr `5d99a40f` shows it correctly refusing the
+old lab's same-target rollback), real token/cache numbers and the ONE bounded real live-provider turn (the usr captain's first attempt through the real pinned
 `xfx acp c56bf12` + usr bridge admission + trusted-side proxy got HTTP 429 `GoUsageLimitError`, "OpenCode
 Go usage limit reached (weekly, resets in 1d 14h)"; no other approved credential is reachable, so the
 harness stays prepared with offline selftest evidence only).
@@ -305,10 +305,10 @@ rollback. A real session started on usr #400's opt-in `xfx-fallback` route (scou
 tier) has `session.target.executor == Xfx` while `plan.fx` is the Fx route, so the equality check passes;
 `worker_rollback` then requires the destination gate (incumbent FX route `fx` + `opencode-go` enabled and
 the pinned FX binary available; `xfx`/`xfx-worker` are not required), and still refuses a session that
-already fell back to `plan.fx` (a Pi-only expert has `plan.fx` null). Exercising the native command end to
-end on that route is where the usr captain's opt-in pilot is to run (it needs the real route's trusted
-side proxy and is blocked on the live provider quota); the lab's rollback drill remains the lab-only hook
-drill at usr revisions without the native command.
+already fell back to `plan.fx` (a Pi-only expert has `plan.fx` null). The lab exercises the native command
+end to end on that route since `rollback_xfx` (below); running it on the real opt-in route with a live
+provider is still blocked on the provider quota. The old `rollback` scenario stays selectable by name and
+remains the lab-only hook drill at usr revisions without the native command.
 
 Paired samples from runs A and B (scripted loopback model, one sample per lab; MB is bytes/1e6, peak is
 the cgroup peak; `wall_ms` is admission to terminal state; peaks vary per launch because every launch
@@ -331,6 +331,56 @@ scripted tokens (32 in / 13 out, cache null), not a benchmark. Run A's `c-p` 62.
 peaks are well below its baseline `a-pilot` 104.8 MB, and run B's are 102.1–104.1 MB; the raw values were
 re-read from the evidence JSONL rather than assumed.
 
+## Native worker_rollback on the xfx-worker route (2026-12-26)
+
+`--scenarios rollback_xfx` (selected by `--all` when the usr source has native `worker_rollback`, i.e.
+`proc rollback(` in its copied `worker_control.xsh`) exercises usr's native `worker_rollback` end to end
+offline on a real `xfx-fallback` session; the old `rollback` lab-hook scenario stays selectable by name and
+remains what `--all` runs at usr revisions without the native command.
+
+- The lab copies usr `5d99a40f` (PR #400 `xfx-worker` route, PR #403 native `worker_rollback`), enables
+  `xfx`, `xfx-worker`, `fx`, `fx-worker` and `opencode-go` in its `harnesses.json`, extracts the XFX
+  release archive pinned in the copied `tools/sync/xfx.pin.json` (archive sha256 checked against the pin)
+  into `$XDG_DATA_HOME/buildlib/cache/xfx/<digest>`, installs the sync-managed launcher
+  `$HOME/.local/bin/xfx`, and puts a lab `opencode` script (printing a per-run canary token) on `$PATH` as
+  the trusted token source. The copied `fx_worker`/`session_record` keep the `omlx` loopback profile for
+  the incumbent FX route, while the Xfx pin stays `opencode-go`. The scripted model is the upstream behind
+  usr's trusted-side loopback proxy (`xfx_provider_proxy.xsh`), which the bridge spawns.
+- `worker_start` on tier `worker` admits the session on the `Xfx` target (`plan.kind xfx-fallback`,
+  `execution.executor xfx`, provider `opencode-go`, proxy leaf `bridge-xfx-proxy-<nonce>`); the worker
+  settings point at the proxy with `auth: none`, and the canary token appears in neither the job record,
+  the worker settings, the session record nor the incumbent's job record. The pilot turn writes
+  `rollback.txt` and ends `incomplete` (claim missing, changed `["rollback.txt"]`, native session a 32-hex
+  xfx id, 1 admission, lease released).
+- Native `worker_rollback` admits the incumbent FX route with a fresh native session (the incumbent job
+  record has no `resume`, provider `omlx`, prompt with `ROUTE ROLLBACK CONTINUATION` and the feedback); the
+  incumbent FX 0.0.21 binary writes `finish.txt` and ends `succeeded` with claim `met`, changed
+  `["finish.txt","rollback.txt"]`, out of scope `[]`; `attempts` 1 -> 2; one `route_switches` entry
+  `{from: "xfx", to: "fx", previous_native: <32-hex pilot id>}`; the incumbent native session differs from
+  the pilot's; 4 model requests (no pilot tool replay); one admission; lease released; outcome equals the
+  uninterrupted incumbent control run; a second `rollback` is refused. The Xfx and proxy cgroup leaves are
+  dropped in `finish_lab` (no `bridge-xfx*` leaves remained on the host after the run).
+- `--xfx-archive PATH` (or `D6_XFX_ARCHIVE`) names the pinned archive; a usr git checkout exports
+  `tools/sync/xfx.pin.json` automatically, an exported usr tree must already contain it.
+
+Evidence at xd main `f5565df` plus this change, usr `5d99a40fe2e18a25d08b6e620ca806e0338073ce`, xfx
+`c56bf12` (threadripper: rebuilt artifact `458d7ea7…`; macOS: the pinned release archive `498fd566…` used
+as the lab's Xfx payload), xsh 52c07fac, usr runtime 29f48529 (linux-x64; macOS arm64 uses 64a277b8…):
+
+```
+# macOS arm64, admission=off, pinned darwin-arm64 archive
+d6 rollback_xfx pilot=pass incumbent=pass plan=xfx-fallback native_rollback=accepted target=xfx->fx attempts=1->2 route_switches=1 previous_native=xfx_native model_requests=4 control=equal admission=off result=pass
+# threadripper x86_64, admission=real, pinned linux-x64 archive; full --all at usr 5d99a40f passed 8/8, code=0
+# (the other seven lines are the same as in runs A/B above; the eighth is:)
+d6 rollback_xfx pilot=pass incumbent=pass plan=xfx-fallback native_rollback=accepted target=xfx->fx attempts=1->2 route_switches=1 previous_native=xfx_native model_requests=4 control=equal admission=real result=pass
+```
+
+Resource records from the threadripper run: `baseline` a-inc 121 ms CPU / 26.2 MB vs a-pilot 431 / 102.5;
+`worker_disconnect` c-inc 170 / 31.7 vs c-p 543 / 103.3; `rollback_xfx` rb-xfx 348 ms / 39.5 MB vs
+rb-xfx-control 106 / 27.9. The rb-xfx figure is not comparable: usr releases each run's own cgroup leaf
+when that run ends, so only leaves still present at scenario end are summed; use baseline and
+worker_disconnect for the paired comparison.
+
 ## Not covered
 
 - A live provider turn in the default scenarios: the model is always the scripted loopback server (no
@@ -344,6 +394,8 @@ re-read from the evidence JSONL rather than assumed.
   step-2 reruns repeat the pilot against the rebuilt `c56bf12` artifact at pinned usr `1ec3e421`
   (8/8) and at the landed usr routes `1638253b` (8/8) and `5d99a40f` (7/8: native `worker_rollback`
   refuses a same-target rollback in the lab; see "Step-2 rerun at the landed usr routes" above). Native
-  `worker_rollback` end to end on a real `xfx-fallback` session is not run yet (usr unit tests cover the
-  route switch; the live route run is blocked on the provider quota).
+  `worker_rollback` is exercised end to end offline on a scripted `xfx-fallback` session by
+  `rollback_xfx` above; usr's `a-real-xfx-session-rolls-back-to-fx` (usr #406, `502b1b92`) runs the same
+  drill with the real archive inside usr's own bridge fixture; the same on the real opt-in route with a
+  live provider is still blocked on the provider quota.
 - Reboots, multiple hosts and hostile local users.
