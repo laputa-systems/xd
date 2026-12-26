@@ -19,6 +19,13 @@ evidence, including an alternate driver that supplies effects and results throug
 closing set and the remaining X4 composition items are still open and are not part of this gate. D4
 starts under the owner's 2026-12-25 23:10Z authorization.
 
+D4 landed after this record: [laputa-systems/xfx#2](https://github.com/laputa-systems/xfx/pull/2) merged at
+`e65d1caf825dd9f292b4d2fe514a6548d3e1330c` preserving reviewed head `583f2ec4fb35fafbfdf0638d15c5aef38a1be0b1`
+(River DeepSeek reviewer `f96fd5ab-f5d8-4b97-88a5-5de24d5ca5b2`, evidence sha256
+`bbd3df34b2becc082d869188f8376c03d49d4b646f23a93c00077407596af250`, line `APPROVE 583f2ec4fb35fafbfdf0638d15c5aef38a1be0b1 d4-driver`),
+with `main` at `32f1a9b1bd17c5e933e7bd37323a87b0440e64c0`. The driver lives under `integrations/xd/` only; the
+roadmap records its mapping, fixture evidence and limits.
+
 ## What xd gives a driver
 
 The runtime is `xd/model.xsh` (pure `transition`), `xd/runtime.xsh` (schema and every transaction) and
