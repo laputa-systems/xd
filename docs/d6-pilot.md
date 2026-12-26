@@ -23,7 +23,7 @@ xsh dev/pilot.xsh --all --namespace .work/tmp/run1               # from Git chec
 | usr | `1ec3e4215d4f5e2a60fc29f5590baead0e47f243` (frozen in usr PR joshuarli/usr#383 `docs/verification/xd-d6-usr-evidence-2026-12-26.md`) |
 | xfx | `ecbd186d4744baf7c41ac82f1482907071f65b92`; artifact built by `dev/artifact.xsh` with the 52c07fac xsh |
 | xfx artifact | linux-x64 `3c4c7497ceee75e70de628416abda64290f486272ff97ca1bdc29fc591f3f4d6` (10,572,928 B); darwin-arm64 `fac287f1fea0c8f2cd4cd8bc5eaea0d1adbf7f34814abe935de9e2cf765727dc` (7,972,112 B) |
-| xd | `41cc8919a8eb76b55a0b778425d8bb154a121fde` (main); `feat/d6-pilot` adds the harness and this page |
+| xd | `9c03803e8fedb719391b684bbc4974822cfd4e29` (`feat/d6-pilot`, main `eb10324` merged); `dev/pilot.xsh`, `fixtures/pilot.xsh` and this page are its additions |
 | FX (incumbent) | 0.0.21; linux-x64 `689b2a5a3158c272019575c345a5735f172e3e1e64352b5a851f5d6abed30845`, darwin-arm64 `dd461d7fc59a1bb9c5ce2be2c2da88ded36b106a4bdcb491d6a39305dfb67597` |
 | XMCP modules | `5a3a2660d4c753d26903ddb1c12cc4170b0d530cb4f9765d1a3038bac010daeb` (checked before artifact build) |
 
@@ -41,7 +41,7 @@ a wrapper (`--version` -> `0.0.21`, `hook` -> 0, else `exec` the real xfx artifa
 denies commands containing `rule-denied`. Real host admission (`agent-admit` cgroup leaf) is used when
 the lab `agent-admit` probe succeeds; otherwise `USR_ADMISSION=off` as usr's tests do.
 
-## Scenarios and results (threadripper, 63.9 s total, admission=real)
+## Scenarios and results (threadripper, 63.2 s total, admission=real)
 
 | Scenario | Pilot counters | Incumbent counters |
 | --- | --- | --- |
