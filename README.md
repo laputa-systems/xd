@@ -40,7 +40,7 @@ copies an existing store there without removing the original. See [State home](d
 xsh dev/check-runtime.xsh
 xsht check .
 xsht lint .
-xsht test                                   # 154 frozen cases, about a minute
+xsht test                                   # 155 frozen cases, about a minute
 xsh dev/controls.xsh                        # 81 deliberate defects, all of which the control suite must notice
 xsh dev/verify.xsh . "$(git rev-parse HEAD)" # score report of a clean checkout
 sudo env "PATH=$PATH" xsh dev/powercut.xsh DIRECTORY   # Linux, on a disposable machine

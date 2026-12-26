@@ -5,6 +5,7 @@
 use json
 use xd.gate
 use xd.model
+use xd.observe
 use xd.runtime
 use xd.state
 
@@ -26,6 +27,7 @@ XD_STATE_HOME, else XDG_STATE_HOME/xd, else HOME/.local/state/xd.
   prune STORE TASK                       delete what a finished root left below it
   check STORE                            verify the database file
   backup STORE FILE                      copy the store into a new file
+  observe STORE [--jsonl]                read-only task and effect elements, one JSON per line
   path NAME                              print the canonical path of a named store
   adopt NAME LEGACY                      copy a legacy store into the canonical path, leaving LEGACY untouched
 """
@@ -119,6 +121,19 @@ if args[0] == "adopt" {
   let target = state.named(state.home()?, args[1])?
   let answer = state.adopt(target, fp"{args[2]}")?
   print (json.encode({answer: answer, target: f"{target}"})?)
+  exit 0
+}
+if args[0] == "observe" {
+  for word in args[2..] {
+    guard word == "--jsonl" else {
+      eprint $USAGE
+      exit 2
+    }
+  }
+  let target = store_path(args[1])?
+  let db = runtime.connect(target)?
+  for element in observe.tasks(db)? { print (json.encode(element)?) }
+  db.close()
   exit 0
 }
 let store = store_path(args[1])?

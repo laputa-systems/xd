@@ -51,6 +51,7 @@
       "tests/state.xsh::s_files_that_are_no_store_are_refused_untouched",
       "tests/state.xsh::s_kind_versions_gate_who_runs_a_task",
       "tests/state.xsh::s_names_and_sizes_are_bounded",
+      "tests/state.xsh::s_observe_reports_tasks_and_effects",
       "tests/state.xsh::s_one_owner_at_a_time",
       "tests/state.xsh::s_oversized_children_and_names_fault_the_task",
       "tests/state.xsh::s_prune_keeps_the_receipt",
