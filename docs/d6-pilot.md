@@ -214,8 +214,8 @@ code=0
 
 Still blocked/pending for the complete step-2 record: the native `worker_rollback` end-to-end run on the
 real opt-in `xfx-worker` route (run B at usr `5d99a40f` shows the command correctly refusing the lab's
-same-target rollback; the usr captain's opt-in pilot covers the real route), real token/cache numbers and
-the ONE bounded real live-provider turn (the usr captain's first attempt through the real pinned
+same-target rollback; the usr captain's opt-in pilot is where that run is to happen, not yet run), real
+token/cache numbers and the ONE bounded real live-provider turn (the usr captain's first attempt through the real pinned
 `xfx acp c56bf12` + usr bridge admission + trusted-side proxy got HTTP 429 `GoUsageLimitError`, "OpenCode
 Go usage limit reached (weekly, resets in 1d 14h)"; no other approved credential is reachable, so the
 harness stays prepared with offline selftest evidence only).
@@ -291,23 +291,28 @@ x86_64, `admission=real`:
   the same as the c56bf12 rerun above (only the usr pin line differs).
 - **Run B** at usr `5d99a40fe2e18a25d08b6e620ca806e0338073ce` (PR #403 landed: native `worker_rollback`,
   `native_rollback(lab)` in `dev/pilot.xsh` sees `proc rollback(` and skips the lab-only hook):
-  **7/8 pass, `code=1`**. Rollback fails with usr's own destination-only gate:
+  **7/8 pass, `code=1`**. Rollback fails with usr's same-target (no-op) refusal:
   `d6 rollback pilot=fail incumbent=n/a error=assertion failed: ran.code == 0: subagent-bridge rollback
   failed (1): subagent-bridge: Error: The session is already on the incumbent FX route; use
   worker_resume result=fail`.
 
 Why native rollback refuses in the lab: usr `worker_control.rollback` compares `target = session.plan.fx`
 with `session.target` and refuses when they are equal. The D6 lab launches the pilot worker on the **Fx
-executor** through the lab wrapper (the xfx artifact answers `--version` 0.0.21 and `hook` exit 0 on the
-`omlx` profile, the same target type as the incumbent), so `plan.fx == session.target`. That is the right
-refusal for a no-op rollback; a real session started on usr #400's opt-in `xfx-fallback` route has
-`session.target.executor == Xfx` while `plan.fx` is the Fx route, so native `worker_rollback` proceeds
-there. Exercising the native command end to end therefore needs the actual opt-in `xfx-worker` route
-(trusted-side proxy), which the usr captain's opt-in pilot covers; the lab's rollback drill remains the
-lab-only hook drill at usr revisions without the native command.
+executor** through a lab wrapper at `$HOME/.local/bin/fx` (it answers `--version` 0.0.21 and `hook` exit 0
+and execs the xfx artifact; usr's copied `fx_worker.xsh` uses the `omlx` profile and the Fx executor, the
+same target type as the incumbent), so `plan.fx == session.target`. That is the right refusal for a no-op
+rollback. A real session started on usr #400's opt-in `xfx-fallback` route (scout, mechanic or worker
+tier) has `session.target.executor == Xfx` while `plan.fx` is the Fx route, so the equality check passes;
+`worker_rollback` then requires the destination gate (incumbent FX route `fx` + `opencode-go` enabled and
+the pinned FX binary available; `xfx`/`xfx-worker` are not required), and still refuses a session that
+already fell back to `plan.fx` (a Pi-only expert has `plan.fx` null). Exercising the native command end to
+end on that route is where the usr captain's opt-in pilot is to run (it needs the real route's trusted
+side proxy and is blocked on the live provider quota); the lab's rollback drill remains the lab-only hook
+drill at usr revisions without the native command.
 
 Paired samples from runs A and B (scripted loopback model, one sample per lab; MB is bytes/1e6, peak is
-the cgroup peak; run A `wall_ms` is admission to terminal state):
+the cgroup peak; `wall_ms` is admission to terminal state; peaks vary per launch because every launch
+gets its own leaf):
 
 | Run | Scenario | Lab | CPU (ms) | Peak memory (MB) | Wall (ms) |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -322,7 +327,9 @@ the cgroup peak; run A `wall_ms` is admission to terminal state):
 
 The other labs in both runs are incumbent-only (`b-inc`, `d-inc`, `e-inc`, `f-inc`, `g-inc`): 48–234 ms CPU
 and 17–31 MB peak memory. Same caveats as the paired-resources section: single shared-host samples,
-scripted tokens (32 in / 13 out, cache null), not a benchmark.
+scripted tokens (32 in / 13 out, cache null), not a benchmark. Run A's `c-p` 62.0 MB and `rb-lane` 25.0 MB
+peaks are well below its baseline `a-pilot` 104.8 MB, and run B's are 102.1–104.1 MB; the raw values were
+re-read from the evidence JSONL rather than assumed.
 
 ## Not covered
 
@@ -336,5 +343,7 @@ scripted tokens (32 in / 13 out, cache null), not a benchmark.
   `turn_interrupted` and continues from the committed prefix; `xfx ask --resume` still refuses). The
   step-2 reruns repeat the pilot against the rebuilt `c56bf12` artifact at pinned usr `1ec3e421`
   (8/8) and at the landed usr routes `1638253b` (8/8) and `5d99a40f` (7/8: native `worker_rollback`
-  refuses a same-target rollback in the lab; see "Step-2 rerun at the landed usr routes" above).
+  refuses a same-target rollback in the lab; see "Step-2 rerun at the landed usr routes" above). Native
+  `worker_rollback` end to end on a real `xfx-fallback` session is not run yet (usr unit tests cover the
+  route switch; the live route run is blocked on the provider quota).
 - Reboots, multiple hosts and hostile local users.
