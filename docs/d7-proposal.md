@@ -65,8 +65,8 @@ journals or admission order, so those parts rest on the hand-written protocol tr
 exercises the real usr admission, lease, owner endpoint, handoff and shell_guard code and the released FX
 0.0.21 incumbent against the same usr path launching the real `xfx acp` artifact, plus the separate
 durable xd owner through xfx's `xd_driver`. Seven scenarios pass 7/7 with exit 0 in 59.4–63.2 s wall on
-threadripper (recorded runs: the implementer run at the reviewed head 63.2 s; a captain run 59.4 s; the
-captain reruns at `98f3cc0` and `842321f` passed 7/7 without recording wall time):
+threadripper (recorded runs: the implementer run at `9c03803` 63.2 s; a captain run 59.4 s; the captain
+reruns at `98f3cc0` and `842321f` passed 7/7 without recording wall time):
 
 - `baseline`: both sides succeed, claim met, one admission, lease released, `xfx acp` step budget 20.
 - `coordinator_kill`: SIGKILL xd owner mid provider request, generation asserted 1→2→3, unknown 1 resolved
@@ -188,4 +188,5 @@ Read-only River DeepSeek review of this document on its exact head (thread `c10d
 base `1e3c227`): the first round returned CHANGES for nine items, all folded in before landing (raw
 `dev/bench.xsh` JSON and labels, the XDG defaults marked as already landed, the D5 expect-assertion label
 and caveat, the duplicate-dispatch scope, current mains, per-head timings, the rollback-drill risk, and
-this record). The approving delta review of the final head is in PR #17.
+this record; a second round fixed the run-head attribution and this sentence. The delta reviews are in
+PR #17.
