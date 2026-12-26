@@ -5,20 +5,19 @@ the boundaries XFX already owns. This note states what xd offers such a driver, 
 XFX, and what evidence opens Gate X. No code here imports XFX or usr; no integration starts before the
 gate opens.
 
-## Gate X today (2026-12-25)
+## Gate X today (2026-12-26)
 
-Not met. XFX `main` is `231c3534` and X3 is accepted and qualified at 100/100 natively
-(`41f6c413`, [accepted report](https://github.com/laputa-systems/xfx/blob/main/conformance/x3/accepted.json)).
-X4 is in progress on `feat/x4-tui` (head `ee884a1`, not yet on `main`). The [future durable execution boundary](https://github.com/laputa-systems/xfx/blob/main/docs/roadmap.md#future-durable-execution-boundary-owner-direction-2026-12-25)
-makes the following X5 work: a serializable continuation round trip at supported phase boundaries with
-scripted providers and existing session recovery, executable evidence that an alternate driver can
-supply effects and results without duplicating provider, permission or tool logic, a small architecture
-note, and independent review. `feat/x4-tui` carries the first fixture (`tests/continuation.xsh`,
-`docs/x5-continuation.md`, commit `e53489d`), which round-trips the existing session journal at its three
-phases, and at `ee884a1` an unqualified, unreviewed `src/turn/continuation.xsh` (a typed serializable
-`State` with host-free `accept_reply`/`accept_tool` transitions), `docs/continuation-contract.md` and
-`tests/continuation-driver.xsh` (an alternate-driver fixture). Gate X stays closed until that boundary
-is independently reviewed, qualified and integrated.
+Met. XFX `main` is `7eb48b3a22f7e8ed52d6ddb08e8da702ba57a299`; the boundary landed there at
+`2ac61afd6d040651d1bed847a2537af77d25dc25`, independently approved by a read-only River reviewer
+(`river/deepseek-ai/DeepSeek-V4.1-Flash-1214`, thread `5e566868-aa93-4789-88aa-a08add1ebac4`, evidence
+`6771f8012649cf4b2492d2d7afccf0d47eb0c0608faa15224cbeff7d83799e63`) and qualified at 100/100 native frozen
+cases (`dev/grade.xsh`). `src/turn/step.xsh` is the single typed reducer, `src/turn/exec.xsh` the sole
+executor of provider, permission and tool effects, `src/session/checkpoint.xsh` the compact durable
+checkpoint store over content-addressed transcripts, and `src/turn/runtime.xsh` the one loop that consumes
+the reducer; `tests/continuation-driver.xsh` and `docs/continuation-contract.md` carry the executable
+evidence, including an alternate driver that supplies effects and results through the boundary. X4's
+closing set and the remaining X4 composition items are still open and are not part of this gate. D4
+starts under the owner's 2026-12-25 23:10Z authorization.
 
 ## What xd gives a driver
 
