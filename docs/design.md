@@ -35,7 +35,7 @@ are until an owner that knows them comes.
   cancelled task cannot sleep, wait or create children, but it can perform effects to compensate.
 - A task joins only its own children, so waits cannot form a cycle.
 - A step that breaks a rule, or changes nothing, faults its task. So does a ready task that five unclean stops
-  or more have kept from committing: it probably causes them.
+  or more have kept from committing: it probably causes them. A commit or a clean close clears the count.
 
 ## Signals and time
 
@@ -96,7 +96,7 @@ stays, the cancelled task is told so instead of waiting.
 
 One process owns a store: it holds a kernel lock on `STORE.owner` and has the highest generation number. Every write of
 an owner checks its generation in the same transaction, so an owner that lost its lock unnoticed cannot commit, start an
-effect or mark the store clean. `submit`, `signal`, `cancel` and `resolve` need no ownership.
+effect or mark the store clean. `submit`, `signal`, `cancel`, `resolve`, `prune` and `backup` need no ownership.
 
 An owner runs one turn at a time. Work that should overlap belongs in children, and an owner may start several `Perform`
 turns before it settles the first. Ready tasks and due effects are handed out in the order in which they became ready.
@@ -107,9 +107,10 @@ SQLite with a write-ahead log, `synchronous = FULL`, and full device flushes on 
 disk, given a local filesystem and a disk that keeps what it acknowledged. Network filesystems are not supported.
 
 **Backups.** `backup` marks its copy, and opening the copy restores it. The original may have gone on after the backup, so a
-restored store trusts nothing about effects that it does not know to have ended. Each of them, and each new one, begins in
-doubt: `Keyed` and `Repeatable` effects run, a `Once` effect is reconciled first, and cancelling reconciles instead of
-assuming that nothing happened. The store keeps its identity, so a service recognises a request that the same task makes again at the same place in its
+restored store trusts nothing about effects that it does not know to have ended. Every pending effect, every effect in
+flight when the original stopped, and every new one begins in doubt: `Keyed` and `Repeatable` effects run, a `Once` effect
+is reconciled first, and cancelling reconciles instead of assuming that nothing happened. An effect already `unknown` stays
+`unknown` and waits for `resolve`. The store keeps its identity, so a service recognises a request that the same task makes again at the same place in its
 history. If signals now arrive in another order, the task may ask for the same thing under another number and so another
 key. Where that matters, put a name of your own, such as an invoice number, into the payload and reconcile by it.
 
@@ -135,6 +136,8 @@ Checkpoints, inputs, signals and results are stored as plain JSON. **Do not put 
 | Signals of one task that it has not waited for | 256 |
 | Live tasks before `submit` refuses | 100,000 |
 | Attempts of one effect | 100 |
+
+A decision of `NotApplied` on an `unknown` effect allows one more attempt, so repeated decisions raise the bound past 100.
 
 A value over the limit is refused. If it is the result of an effect, the turn stays open and the owner settles it again with
 a reference. A task that joins all its children gets their results in one value, at most 64 MiB.

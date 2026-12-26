@@ -25,6 +25,10 @@ const LAWS = [
   Law(name: "a cancellation leaves no revoked effect to start or decide", sql: "SELECT e.task FROM effect AS e JOIN task AS t ON t.id = e.task WHERE t.cancelled = 1 AND e.cleanup = 0 AND e.state IN ('pending', 'unknown') AND t.phase = 'performing'"),
   Law(name: "effects are numbered without gaps", sql: "SELECT id FROM task AS t WHERE effects <> (SELECT count(*) FROM effect WHERE task = t.id)"),
   Law(name: "attempts stay within their bound", sql: "SELECT task FROM effect WHERE attempt > attempts"),
+  Law(name: "a retained inbox is bounded", sql: "SELECT task FROM signal WHERE state = 'retained' GROUP BY task HAVING count(*) > 256"),
+  Law(name: "restarts stay within their bound", sql: "SELECT id FROM task WHERE restarts > 5"),
+  Law(name: "a join lists children", sql: "SELECT id FROM task WHERE phase = 'joining' AND json_array_length(parked, '$.children') = 0"),
+  Law(name: "a join names its own children", sql: "SELECT id FROM task AS t WHERE phase = 'joining' AND EXISTS (SELECT 1 FROM json_each(t.parked, '$.children') AS j WHERE NOT EXISTS (SELECT 1 FROM task AS c WHERE c.id = t.id || '/' || j.value AND c.owner = t.id))"),
   Law(name: "every reference resolves", sql: "SELECT 'broken' FROM pragma_foreign_key_check"),
 ]
 

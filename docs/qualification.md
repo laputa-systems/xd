@@ -19,7 +19,8 @@ shared hillclimb tools; compare two reports with their `compare.xsh`. A case tha
 | Kills | `k_` | The same with real processes and SIGKILL |
 | Command line | `x_` | The CLI and the example |
 
-After every step the tests check 21 laws of the stored state with queries that share no code with the runtime
+After every step of the in-process owner loop, and at explicit points in the hand-driven tests and at recovery in the kill,
+power-cut and reboot runs, the tests check 25 laws of the stored state with queries that share no code with the runtime
 (`fixtures/invariants.xsh`). The services of the consumers keep their own record of what was applied and how often.
 
 Set `XD_DEPTH=6` to explore all sequences of six events instead of five.
@@ -27,7 +28,9 @@ Set `XD_DEPTH=6` to explore all sequences of six events instead of five.
 ## Do the tests notice?
 
 `conformance/controls.json` lists defects. `dev/controls.xsh` puts each into a copy of the runtime and requires a test to
-fail, after showing that the untouched copy passes. A new rule in the runtime needs a control.
+fail, after showing that the untouched copy passes. It runs `tests/state.xsh`, `tests/events.xsh`, `tests/effects.xsh`,
+`tests/pi.xsh` and the seeded exploration; the command line, consumer, kill and exhaustive tests are not part of that
+suite. A new rule in the runtime needs a control.
 
 ## Power loss
 
@@ -40,7 +43,7 @@ disk that lies.
 an initramfs, mounts ext4 store and ledger images through virtio-blk, runs the `campaign` consumer, SIGKILLs qemu at seeded
 moments after acknowledged commits and boots the same images in a new kernel. The guest forwards its diary of acknowledged
 sequence numbers to a second serial port captured by the host outside the images, so a commit acknowledged inside the guest
-is never lost by the cut. Every boot checks the 21 laws (`fixtures/invariants.xsh`) and that the recovered sequence number
+is never lost by the cut. Every boot checks the 25 laws (`fixtures/invariants.xsh`) and that the recovered sequence number
 is at least the highest acknowledged; the final boot also compares the results with a calm run. With `unsafe` the guest copy
 of `xd/runtime.xsh` skips flushes and the run must notice a lost commit. It drives the disks with qemu `cache=writeback`,
 so a guest flush becomes a host `fdatasync` and SIGKILL drops the guest page cache; writes qemu already handed to the host

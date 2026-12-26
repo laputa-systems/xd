@@ -5,7 +5,7 @@
 ##! it had not committed, and the next owner is handed the same turn again, or a `Reconcile` turn when an
 ##! effect may have happened.
 ##!
-##! `submit`, `signal`, `cancel` and `resolve` need no ownership. Another process calls them through
+##! `submit`, `signal`, `cancel`, `resolve`, `prune` and `backup` need no ownership. Another process calls them through
 ##! `xd.gate`, which also wakes the owner. Every operation takes the wall clock as `now`, in milliseconds.
 
 use bytes
@@ -100,7 +100,7 @@ export type View = {
 }
 
 ## An effect to perform or to reconcile. `key` never changes across attempts and never repeats in or
-## between stores; `fence` grows with each owner. `note` says why an earlier attempt is in doubt, and
+## between stores; `fence` grows with each owner. `note` records what the last attempt or decision said, and
 ## `ticket` names this turn alone.
 export type Effect = {
   task: Str, number: Int, key: Str, operation: Str, payload: Any, attempt: Int, probe: Int, fence: Int, ticket: Int,
@@ -315,7 +315,7 @@ export proc connect(path: Path, create = false) -> Result[SqliteDb, Error] {
   }
 }
 
-proc prepare(db: SqliteDb, create: Bool) -> Result[Unit, Error] {
+proc prepare(db: SqliteDb, create: Bool) {
   let application = db.query("PRAGMA application_id")?.rows[0][0].require(Int)?
   let version = db.query("PRAGMA user_version")?.rows[0][0].require(Int)?
   if application != APPLICATION {
@@ -324,13 +324,25 @@ proc prepare(db: SqliteDb, create: Bool) -> Result[Unit, Error] {
       return Err(model.XdError.Invalid("the file is not an xd store"))
     }
   }
+  if version > SCHEMA.len() {
+    return Err(model.XdError.Invalid(f"the store has version {version}; this code knows {SCHEMA.len()}"))
+  }
+  if version < SCHEMA.len() and !create {
+    return Err(model.XdError.Invalid(f"the store has version {version}; its owner has to migrate it"))
+  }
+  if application == APPLICATION and create and version >= 1 and version < SCHEMA.len() {
+    let clean = db.query("SELECT clean FROM store")?.rows[0][0].require(Int)?
+    if clean == 0 {
+      let damage = db.query("PRAGMA quick_check(1)")?.rows[0][0].require(Str)?
+      checked(damage)
+    }
+  }
   let journal = db.query("PRAGMA journal_mode = WAL")?.rows[0][0].require(Str)?
   if journal != "wal" { return Err(model.XdError.Invalid(f"the filesystem cannot keep a write-ahead log, got {journal}")) }
   let _ = db.execute("PRAGMA synchronous = FULL")?
   let _ = db.execute("PRAGMA fullfsync = ON")?
   let _ = db.execute("PRAGMA checkpoint_fullfsync = ON")?
   if version < SCHEMA.len() {
-    guard create else { return Err(model.XdError.Invalid(f"the store has version {version}; its owner has to migrate it")) }
     db.begin(mode: .Immediate)
     defer undo(db)
     sqlite.migrate(db, SCHEMA)
@@ -339,13 +351,13 @@ proc prepare(db: SqliteDb, create: Bool) -> Result[Unit, Error] {
       let _ = change(db, "INSERT INTO store VALUES (1, ?, 0, 1, 0, 0, 0, 0)", [random.secure_bytes(16)?.hex()])?
     }
     db.commit()
-  } else {
-    sqlite.migrate(db, SCHEMA)
   }
+  Ok(())
 }
 
 ## Take a store, creating or migrating it if needed. Fails with `Held` while another process owns it.
 export proc open(path: Path, kinds: List[Kind]) -> Result[Owner, Error] {
+  check_kinds(kinds)
   let lock = fs.lock(fp"{path}.owner", nonblocking: true, mode: 0o600) ?? { |failure|
     return Err(model.XdError.Held(f"{path} has an owner")) when failure is WouldBlock
     return Err(failure)
@@ -370,12 +382,24 @@ proc possess(path: Path, kinds: List[Kind], lock: FsLock) -> Result[Owner, Error
   }
 }
 
-proc take(db: SqliteDb, kinds: List[Kind]) -> Result[StoreRow, Error] {
-  let _ = db.execute("CREATE TEMP TABLE kind (name TEXT PRIMARY KEY, oldest INTEGER NOT NULL, current INTEGER NOT NULL) STRICT")?
+pure checked(damage: Str) -> Result[Unit, Error] {
+  return Err(model.XdError.Corrupt(damage)) when damage != "ok"
+  Ok(())
+}
+
+pure check_kinds(kinds: List[Kind]) -> Result[Unit, Error] {
   for kind in kinds {
     if !model.name_ok(kind.name) or kind.oldest < 1 or kind.current < kind.oldest {
       return Err(model.XdError.Invalid(f"kind {kind.name} is not valid"))
     }
+  }
+  Ok(())
+}
+
+proc take(db: SqliteDb, kinds: List[Kind]) -> Result[StoreRow, Error] {
+  check_kinds(kinds)
+  let _ = db.execute("CREATE TEMP TABLE kind (name TEXT PRIMARY KEY, oldest INTEGER NOT NULL, current INTEGER NOT NULL) STRICT")?
+  for kind in kinds {
     let _ = change(db, "INSERT INTO kind VALUES (?, ?, ?)", [kind.name, kind.oldest, kind.current])?
   }
   db.begin(mode: .Immediate)
@@ -383,7 +407,10 @@ proc take(db: SqliteDb, kinds: List[Kind]) -> Result[StoreRow, Error] {
   let before = sqlite.rows(db, "SELECT identity, generation, clean, seq, suspect, live, restored FROM store")?.require(List[StoreRow])?[0]
   if before.clean == 0 {
     let damage = db.query("PRAGMA quick_check(1)")?.rows[0][0].require(Str)?
-    return Err(model.XdError.Corrupt(damage)) when damage != "ok"
+    checked(damage)
+  }
+  if before.clean == 1 {
+    let _ = change(db, "UPDATE task SET restarts = 0 WHERE phase <> 'done' AND restarts > 0", [])?
   }
   let after = sqlite.rows(db, """UPDATE store SET clean = 0, seq = seq + 1,
     generation = CASE restored WHEN 1 THEN max(generation + 1, ?) ELSE generation + 1 END,
@@ -629,14 +656,15 @@ export proc resolve(db: SqliteDb, task: Str, number: Int, finding: model.Finding
   db.commit()
 }
 
-## Delete the descendants and effects of a finished root. Its own row stays, so its identity is never reused.
+## Delete the descendants of a finished root and their effects. The root and its own effects stay, so its identity is
+## never reused and its effect numbers keep their meaning.
 export proc prune(db: SqliteDb, root: Str) -> Result[Int, Error] {
   let _ = begin(db)?
   defer undo(db)
   let row = inspect(db, root)?
   if row == null or row.owner != null or row.phase != .Done { return Err(model.XdError.Invalid("only a finished root can be pruned")) }
   let below = "id > ?1 || '/' AND id < ?1 || '0'"
-  let _ = change(db, f"DELETE FROM effect WHERE task = ?1 OR task IN (SELECT id FROM task WHERE {below})", [root])?
+  let _ = change(db, f"DELETE FROM effect WHERE task IN (SELECT id FROM task WHERE {below})", [root])?
   let _ = db.execute("PRAGMA defer_foreign_keys = ON")?
   let removed = change(db, f"DELETE FROM task WHERE {below}", [root])?
   db.commit()
@@ -887,7 +915,9 @@ export proc settle(owner: Owner, turn: Effect, finding: model.Finding, now: Int)
       if revoked(row, effect) {
         conclude(db, effect, finding, seq)
       } else if effect.attempt >= effect.attempts {
-        conclude(db, effect, .Rejected(f"gave up after {effect.attempt} attempts: {note}"), seq)
+        let refusal = f"gave up after {effect.attempt} attempts: {note}"
+        let _ = fits(.Rejected(refusal))?
+        conclude(db, effect, .Rejected(refusal), seq)
       } else {
         let _ = change(db, "UPDATE effect SET state = 'pending', probes = 0, ticket = 0, note = ? WHERE task = ? AND number = ?", [note, turn.task, turn.number])?
         let _ = change(db, "UPDATE task SET due = ? WHERE id = ?", [now + model.retry_delay(effect.delay, effect.attempt), turn.task])?

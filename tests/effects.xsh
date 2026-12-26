@@ -385,3 +385,41 @@ test f_a_cancellation_in_an_unopened_backup_assumes_nothing { |ctx|
   let _ = settle(copy, lab.probe(copy, 0)?, .Applied(1), 0)?
   assert lab.stopping(copy, 0)?.wake == model.Settled(.Applied(1))
 }
+
+test f_a_given_up_note_is_bounded { |ctx|
+  let owner = lab.one()?
+  let _ = lab.go(owner, .Perform(1, {...drive.request("op", {x: 1}, .Once), attempts: 1}), 0)?
+  let effect = lab.perform(owner, 0)?
+  let long = lab.text(model.VALUE_BYTES - 2)
+  assert lab.refusal(try { runtime.settle(owner, effect, .NotApplied(long), 0)? }) == "invalid"
+  invariants.hold(owner.db)
+  assert state(owner)? == .Begun
+  let _ = settle(owner, effect, .NotApplied("no record"), 0)?
+  assert lab.turn(owner, 0)?.wake == model.Settled(.Rejected("gave up after 1 attempts: no record"))
+}
+
+test f_a_decision_gives_a_last_attempt_room { |ctx|
+  let owner = lab.one()?
+  let _ = lab.go(owner, .Perform(1, {...drive.request("op", {x: 1}, .Once), attempts: 1}), 0)?
+  let _ = settle(owner, lab.perform(owner, 0)?, .Doubt("lost"), 0)?
+  let _ = settle(owner, lab.probe(owner, 100)?, .Doubt("cannot tell"), 100)?
+  assert state(owner)? == .Unknown
+  runtime.resolve(owner.db, "a", 1, .NotApplied("checked by hand"), 0)
+  invariants.hold(owner.db)
+  let again = lab.perform(owner, 0)?
+  invariants.hold(owner.db)
+  assert again.attempt == 2
+  let _ = settle(owner, again, .Applied("done"), 0)?
+}
+
+test f_a_decision_with_a_large_note_is_refused { |ctx|
+  let owner = lost(.Once)?
+  let big = lab.text(model.VALUE_BYTES)
+  for finding in [model.Applied(big), model.Rejected(big), model.NotApplied(big)] {
+    assert lab.refusal(try { runtime.resolve(owner.db, "a", 1, finding, 0)? }) == "invalid"
+  }
+  invariants.hold(owner.db)
+  assert runtime.unresolved(owner.db)?.len() == 1
+  runtime.resolve(owner.db, "a", 1, .Rejected("voided"), 0)
+  assert lab.turn(owner, 0)?.wake == model.Settled(.Rejected("voided"))
+}

@@ -335,3 +335,34 @@ test e_an_owner_with_a_deadline_looks_at_the_clock_each_minute { |ctx|
   assert gate.nap(1005, 5) == 1s and gate.nap(60005, 5) == 60s
   assert gate.nap(60006, 5) == 60s and gate.nap(9223372036854775807, 0) == 60s
 }
+
+test e_a_wait_and_a_join_need_valid_keys_and_deadlines { |ctx|
+  for step in [
+    drive.just(.SleepUntil(1, -1)),
+    drive.just(.Await(1, ["k"], -1)),
+    drive.just(.Await(1, [], null)),
+    drive.just(.Await(1, ["k", "k"], null)),
+    drive.just(.Await(1, ["k k"], null)),
+    drive.just(.Await(1, [f"k{n}" for n in range(model.SIGNALS + 1)], null)),
+    drive.just(.Join(1, [], .AllOf)),
+    drive.just(.Join(1, ["x", "x"], .AllOf)),
+    drive.just(.Join(1, ["x y"], .AllOf)),
+  ] {
+    let owner = lab.one()?
+    assert runtime.commit(owner, lab.turn(owner, 0)?, step, 0)? is .Broke(_, _)
+    assert lab.row(owner, "a")?.verdict == .Faulted
+  }
+}
+
+test e_a_cancelled_task_cannot_join { |ctx|
+  let owner = lab.one()?
+  let _ = lab.go(owner, .Join(1, ["x"], .AllOf), 0, children: [lab.task("x")])?
+  assert runtime.cancel(owner.db, "a", "stop")? == .Marked
+  let child = lab.stopping(owner, 0)?
+  assert child.id == "a/x"
+  let _ = runtime.commit(owner, child, drive.just(.Finish(model.Outcome(verdict: .Cancelled, value: null))), 0)?
+  let root = lab.stopping(owner, 0)?
+  assert root.id == "a"
+  assert runtime.commit(owner, root, drive.just(.Join(2, ["x"], .AllOf)), 0)? is .Broke(_, _)
+  assert lab.row(owner, "a")?.verdict == .Faulted
+}

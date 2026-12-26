@@ -550,6 +550,10 @@ test s_a_store_of_an_older_schema_is_migrated { |ctx|
   let _ = old.execute("UPDATE store SET live = 2")?
   old.close()
   assert lab.refusal(try { runtime.connect(path)? }) == "invalid", "a visitor migrated the store"
+  let untouched = sqlite.open(path, mode: .ReadWrite)?
+  assert untouched.query("PRAGMA journal_mode")?.rows[0][0] == "delete", "a visitor switched the journal mode"
+  assert untouched.query("PRAGMA user_version")?.rows[0][0] == 1
+  untouched.close()
   let owner = runtime.open(path, [lab.KIND])?
   assert owner.identity == "id" and owner.generation == 8
   assert owner.db.query("PRAGMA user_version")?.rows[0][0] == runtime.SCHEMA.len()
@@ -560,4 +564,118 @@ test s_a_store_of_an_older_schema_is_migrated { |ctx|
   assert lab.turn(owner, 0)?.input == 5
   let _ = lab.go(owner, .Perform(1, drive.request("op", null, .Once)), 0)?
   assert lab.turn(owner, 0)?.id == "b"
+}
+
+test s_prune_keeps_the_roots_effects { |ctx|
+  let owner = lab.one()?
+  let _ = lab.go(owner, .Perform(1, drive.request("op", null, .Keyed)), 0)?
+  let _ = runtime.settle(owner, lab.perform(owner, 0)?, .Applied(1), 0)?
+  let _ = lab.go(owner, .Join(2, ["x"], .AllOf), 0, children: [lab.task("x")])?
+  let child = lab.turn(owner, 0)?
+  assert child.id == "a/x"
+  let _ = runtime.commit(owner, child, drive.just(.Perform(2, drive.request("op", null, .Keyed))), 0)?
+  let child_effect = lab.perform(owner, 0)?
+  assert child_effect.task == "a/x"
+  let _ = runtime.settle(owner, child_effect, .Applied(2), 0)?
+  let _ = lab.go(owner, .Finish(model.Outcome(verdict: .Completed, value: null)), 0)?
+  let root = lab.turn(owner, 0)?
+  assert root.id == "a"
+  let _ = runtime.commit(owner, root, drive.just(.Finish(model.Outcome(verdict: .Completed, value: 1))), 0)?
+  invariants.hold(owner.db)
+  assert runtime.prune(owner.db, "a")? == 1
+  invariants.hold(owner.db)
+  assert [r.id for r in runtime.list(owner.db, finished: true)?] == ["a"]
+  assert runtime.effects(owner.db, "a")?.len() == 1
+  assert runtime.effects(owner.db, "a/x")?.is_empty()
+}
+
+test s_a_clean_close_forgives_restarts { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let first = runtime.open(path, [lab.KIND])?
+  let _ = runtime.submit(first.db, lab.task("a"), 0)?
+  drive.kill(first)
+  for _ in range(runtime.RESTARTS - 2) {
+    let owner = runtime.open(path, [lab.KIND])?
+    let _ = lab.turn(owner, 0)?
+    drive.kill(owner)
+  }
+  let near = runtime.open(path, [lab.KIND])?
+  let _ = lab.turn(near, 0)?
+  assert lab.row(near, "a")?.restarts == runtime.RESTARTS - 1
+  runtime.close(near)
+  let forgiven = runtime.open(path, [lab.KIND])?
+  assert lab.row(forgiven, "a")?.restarts == 0
+  assert lab.turn(forgiven, 0)?.id == "a"
+  drive.kill(forgiven)
+  let again = runtime.open(path, [lab.KIND])?
+  assert lab.turn(again, 0)?.id == "a"
+  drive.kill(again)
+  let last = runtime.open(path, [lab.KIND])?
+  assert lab.turn(last, 0)?.id == "a"
+  assert lab.row(last, "a")?.verdict == null
+}
+
+test s_a_newer_schema_keeps_its_journal_mode { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  runtime.close(runtime.open(path, [lab.KIND])?)
+  let raw = sqlite.open(path, mode: .ReadWrite)?
+  assert raw.query("PRAGMA journal_mode = DELETE")?.rows[0][0] == "delete"
+  let _ = raw.execute(f"PRAGMA user_version = {runtime.SCHEMA.len() + 1}")?
+  raw.close()
+  assert lab.refusal(try { runtime.open(path, [lab.KIND])? }) != "ok"
+  let check = sqlite.open(path, mode: .ReadWrite)?
+  assert check.query("PRAGMA journal_mode")?.rows[0][0] == "delete"
+  assert check.query("PRAGMA user_version")?.rows[0][0] == runtime.SCHEMA.len() + 1
+  check.close()
+}
+
+test s_an_unclean_old_schema_store_is_checked_before_migrating { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  path.write("", mode: 0o600)
+  let old = sqlite.open(path, mode: .ReadWrite)?
+  sqlite.migrate(old, runtime.SCHEMA[..1])
+  let _ = old.execute(f"PRAGMA application_id = {runtime.APPLICATION}")?
+  let _ = old.execute("INSERT INTO store VALUES (1, 'id', 7, 0, 3, 1, 0)")?
+  let _ = old.execute("""INSERT INTO task (id, name, kind, version, input, phase, wake, turn, admitted_at)
+    VALUES ('a', 'a', 't', 1, '5', 'ready', '{"cause":"began","names":[]}', 3, 0)""")?
+  let page = old.query("SELECT rootpage FROM sqlite_schema WHERE name = 'task'")?.rows[0][0].require(Int)?
+  old.close()
+  let file = fs.open_file(path, writable: true)?
+  file.write_at((page - 1) * 4096, lab.text(4096))
+  file.close()
+  assert lab.refusal(try { runtime.open(path, [lab.KIND])? }) == "corrupt"
+  let check = sqlite.open(path, mode: .ReadWrite)?
+  assert check.query("PRAGMA user_version")?.rows[0][0] == 1
+  check.close()
+}
+
+test s_children_need_valid_names_kinds_and_versions { |ctx|
+  let good = lab.task("x")
+  for children in [
+    [model.Child(name: "x y", kind: "t", version: 1, input: null)],
+    [model.Child(name: "x", kind: "k k", version: 1, input: null)],
+    [model.Child(name: "x", kind: "t", version: 0, input: null)],
+    [good, good],
+  ] {
+    let owner = lab.one()?
+    let step = model.Step(children:, move: .Advance(1))
+    assert runtime.commit(owner, lab.turn(owner, 0)?, step, 0)? is .Broke(_, _)
+    assert lab.row(owner, "a")?.verdict == .Faulted
+  }
+}
+
+test s_a_cancel_reason_is_bounded { |ctx|
+  let owner = lab.one()?
+  let big = lab.text(model.VALUE_BYTES)
+  assert lab.refusal(try { runtime.cancel(owner.db, "a", big)? }) == "invalid"
+  assert lab.row(owner, "a")?.cancelled == 0
+  assert runtime.cancel(owner.db, "a", "enough")? == .Marked
+  invariants.hold(owner.db)
+}
+
+test s_an_invalid_kind_leaves_no_file { |ctx|
+  let path = test.temp_dir(ctx)? / "s.xd"
+  let bad = runtime.Kind(name: "k k", oldest: 1, current: 1)
+  assert lab.refusal(try { runtime.open(path, [bad])? }) == "invalid"
+  assert !path.exists()?, "a refused open left a store file"
 }
