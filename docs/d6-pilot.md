@@ -210,9 +210,9 @@ d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true at
 code=0
 ```
 
-Still blocked/pending for the complete step-2 record: the full `--all` rerun at the updated head and at the
-landed usr `xfx-worker` route + `worker_rollback` (usr PR #400 and `feat/worker-rollback`, not merged yet),
-the paired resource numbers (wall, CPU, peak RSS, tokens/cache, wake latency) beside the incumbent, and
+Still blocked/pending for the complete step-2 record: the full `--all` rerun against the landed usr
+`xfx-worker` route + `worker_rollback` (usr PR #400 and `feat/worker-rollback`, not merged yet), the
+paired resource numbers (wall, CPU, peak RSS, tokens/cache, wake latency) beside the incumbent, and
 the ONE bounded real live-provider turn (the usr captain's first attempt through the real pinned
 `xfx acp c56bf12` + usr bridge admission + trusted-side proxy got HTTP 429 `GoUsageLimitError`, "OpenCode
 Go usage limit reached (weekly, resets in 1d 14h)"; no other approved credential is reachable, so the
@@ -227,8 +227,8 @@ harness stays prepared with offline selftest evidence only).
 - The durable xd owner inside ACP: `xfx acp` is the worker entrypoint and `xfx.turn` is a separate owner.
 - Resuming an xfx ACP session after SIGKILL with the D6 pin `ecbd186`: its `xfx acp` refuses the pending
   session, so usr's resume is accepted then fails; xfx `c56bf12` fixes it (`session/resume` records
-  `turn_interrupted` and continues from the committed prefix; `xfx ask --resume` still refuses); the
-  step-2 rerun below repeats the pilot against the rebuilt `c56bf12` artifact at pinned usr `1ec3e421`,
-  and the rerun against the landed usr `xfx-worker` route is still pending usr PRs #400 and
+  `turn_interrupted` and continues from the committed prefix; `xfx ask --resume` still refuses). The
+  step-2 rerun above repeats the pilot against the rebuilt `c56bf12` artifact at pinned usr `1ec3e421`
+  and passes 8/8; the rerun against the landed usr `xfx-worker` route is still pending usr PRs #400 and
   `feat/worker-rollback`.
 - Reboots, multiple hosts and hostile local users.
