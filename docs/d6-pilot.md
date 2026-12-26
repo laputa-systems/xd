@@ -231,8 +231,8 @@ host admission ran (Linux cgroup); on `admission=off` no `resources` record is e
 
 On the shared threadripper host the 4G leaf is sometimes refused while other lanes hold the budget
 (`host budget busy: ... was refused and no worker started`). The first run at this head hit it twice
-(`worker_disconnect` incumbent resume and the `rollback` incumbent launch) and failed 6/8 with that
-environmental refusal; the harness now retries a launch refused with exactly that message (`bridge_wait`,
+(`worker_disconnect` incumbent resume and the `rollback` incumbent launch), so it passed 6/8
+(`worker_disconnect` and `rollback` failed) with that environmental refusal; the harness now retries a launch refused with exactly that message (`bridge_wait`,
 up to 240 s in 5 s steps; no retry after any worker started). The rerun passed 8/8, `code=0`,
 `admission=real`, at the same pins as the step-2 rerun above (xsh 52c07fac, usr 1ec3e421, xfx c56bf12,
 artifact linux-x64 `458d7ea7…`):
@@ -251,7 +251,7 @@ d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true at
 Paired samples from that run (scripted loopback model; one sample per lab, threadripper x86_64, host
 load ~6–7 during the run):
 
-| Scenario | Lab | Worker | CPU (ms) | Peak RSS (MB) | Wall (ms) |
+| Scenario | Lab | Worker | CPU (ms) | Peak memory (MB, bytes/1e6) | Wall (ms) |
 | --- | --- | --- | ---: | ---: | ---: |
 | `baseline` | `a-inc` | incumbent usr + FX 0.0.21 | 158 | 29.0 | 2538 |
 | `baseline` | `a-pilot` | pilot usr + `xfx acp` c56bf12 | 474 | 102.1 | 2382 |
@@ -264,9 +264,13 @@ load ~6–7 during the run):
 | `rollback` | `rb-lane` | pilot (the rolled-back lane) | 691 | 102.7 | |
 | `rollback` | `rb-control` | uninterrupted incumbent control | 134 | 24.3 | |
 
-What these numbers do and do not say. The pilot worker (`xfx acp` plus its supervisor) uses about 3–4×
-the CPU and about 3.5–4× the peak RSS of the incumbent FX 0.0.21 worker for the same scripted turns, and
-its baseline wall time is similar (2382 vs 2538 ms, one sample each). Tokens are scripted: the loopback
+What these numbers do and do not say. The pilot worker (`xfx acp` plus its supervisor) uses 3.0–3.1× the
+CPU and 3.3–3.5× the peak memory of the incumbent FX 0.0.21 worker in the two matched single-worker
+comparisons (`baseline`: 474/158 CPU, 102.1/29.0 memory; `worker_disconnect`: 638/203, 101.8/30.9), and its
+baseline wall time is similar (2382 vs 2538 ms, one sample each). The `rollback` row is not a like-for-like
+pair: `rb-lane` sums two launches (the pilot turn and the rolled-back incumbent turn), so its 691 ms CPU,
+102.7 MB and 5.2× CPU over the uninterrupted control are mostly the pilot launch's cost. MB is bytes/1e6
+and `memory.peak` is the cgroup peak (anonymous and page cache), slightly broader than RSS. Tokens are scripted: the loopback
 upstream reports 32 input and 13 output tokens for both baseline turns, cache fields are null, so token
 and cache numbers here only prove the receipt fields are captured, not real provider usage; real
 token/cache numbers need the bounded live turn (blocked on the Go weekly usage limit, see above). Wake
