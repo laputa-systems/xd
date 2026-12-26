@@ -160,9 +160,19 @@ proc spec_of(location: Path) -> Result[Spec, Error] {
   json.decode(location.read_text()?)?.require(Spec)
 }
 
+proc route_for(provider: Str) -> identity.Route {
+  match provider {
+    "opencode-go" => identity.Go
+    "openrouter" => identity.Router
+    "gateway" => identity.Gateway
+    "omlx" => identity.Local
+    else => identity.Configured
+  }
+}
+
 proc ask_of(spec: Spec) -> Result[identity.Ask, Error] {
   let rules = permission.decode(spec.policy.get("read") ?? "deny")
-  Ok(identity.Ask(home: fp"{spec.home}", provider: spec.provider, route: identity.Local, url: spec.url, model: spec.model,
+  Ok(identity.Ask(home: fp"{spec.home}", provider: spec.provider, route: route_for(spec.provider), url: spec.url, model: spec.model,
     effort: identity.effort_of(spec.effort)?, prompt: spec.prompt, mode: identity.Acp, resume: spec.session, save: false,
     steps: spec.steps, timeout: time.millis(spec.timeout_ms), timeout_ms: spec.timeout_ms, rules: rules, policy: spec.policy,
     workspace: spec.workspace, mcp_limit: 8, system: "", tools: spec.tools))
@@ -234,6 +244,86 @@ match args {
   }
   else => {
     eprint "usage: xsh owner.xsh run|probe STORE ..."
+    exit 2
+  }
+}
+"""
+
+
+## A scripted OpenAI chat-completions upstream for the live harness self-test. It serves PLAN's scripted
+## reply (format `fx` or `xfx`), writes its port to PORT_FILE and one JSON line per request to LOG_FILE
+## with only method, target, whether an Authorization header was present, content type and body length.
+export const UPSTREAM_SCRIPT = r"""##! Scripted OpenAI chat-completions upstream for the D6 live harness self-test.
+##!
+##!   xsh upstream.xsh PLAN PORT_FILE LOG_FILE
+
+use bytes
+use json
+use net
+
+type Plan = {format: Str, text: Str, inputs: Int, outputs: Int, count: Int}
+
+proc sse_for(format: Str, model: Str, plan: Plan) -> Result[Str, Error] {
+  if format == "xfx" {
+    let rows: List[Any] = [
+      {id: "fixture", model: model, choices: [{index: 0, delta: {role: "assistant", content: plan.text}, finish_reason: null}]},
+      {id: "fixture", model: model, choices: [{index: 0, delta: {}, finish_reason: "stop"}]},
+      {id: "fixture", model: model, choices: [], usage: {prompt_tokens: plan.inputs, completion_tokens: plan.outputs, total_tokens: plan.inputs + plan.outputs}},
+    ]
+    return Ok([f"data: {json.encode(row)?}" for row in rows].join("\n\n") + "\n\ndata: [DONE]\n\n")
+  }
+  let chunk = {id: "fixture", object: "chat.completion.chunk", created: 1, model: model, choices: [{index: 0, delta: {role: "assistant", content: plan.text}, finish_reason: "stop"}], usage: {prompt_tokens: plan.inputs, completion_tokens: plan.outputs, total_tokens: plan.inputs + plan.outputs}}
+  Ok(f"data: {json.encode(chunk)?}\n\ndata: [DONE]\n\n")
+}
+
+proc serve_one(listener: TcpListener, plan: Plan) -> Result[Any, Error] {
+  let conn = listener.accept(timeout: 120s)?
+  var raw = b""
+  while net.parse_request_head(raw)? == null {
+    let part = conn.recv(8192, timeout: 10s)?
+    assert !part.is_empty(), "the upstream connection closed before its request head"
+    raw = bytes.concat([raw, part])
+  }
+  guard let head = net.parse_request_head(raw)? else { fail "missing request head" }
+  var authorization = false
+  var content_type = ""
+  for h in head.headers {
+    if h.name.lower() == "authorization" { authorization = h.value.trim() != "" }
+    if h.name.lower() == "content-type" { content_type = h.value.trim() }
+  }
+  let sizes = [h.value as Int for h in head.headers if h.name.lower() == "content-length"]
+  let wanted = if sizes.is_empty() { 0 } else { sizes[0] }
+  var body = raw[head.consumed..]
+  while body.len() < wanted {
+    let part = conn.recv(65536, timeout: 10s)?
+    break when part.is_empty()
+    body = bytes.concat([body, part])
+  }
+  let asked = json.decode(body.utf8() ?? "")?.require(Map[Any])?
+  let model_name = if let Ok(found) = (asked.get("model") ?? null).require(Str) { found } else { "selftest-model" }
+  let sse = sse_for(plan.format, model_name, plan)?
+  let reply = bytes.from_text(sse)
+  let head_out = f"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {reply.len()}\r\nConnection: close\r\n\r\n"
+  let _ = conn.send(bytes.concat([bytes.from_text(head_out), reply]), timeout: 10s)
+  let _ = conn.close()
+  Ok({method: head.method, target: head.target, authorization: authorization, content_type: content_type, body_len: body.len()})
+}
+
+match args {
+  [plan_path, port_path, log_path] => {
+    let plan = json.decode(fp"{plan_path}".read_text()?)?.require(Plan)?
+    let listener = net.listen("127.0.0.1", 0)?
+    fp"{log_path}".write("")
+    fp"{port_path}".write(f"{listener.port}\n")
+    var lines: List[Str] = []
+    for _ in range(plan.count) {
+      lines += [json.encode(serve_one(listener, plan)?)?]
+      fp"{log_path}".write(lines.join("\n") + "\n")
+    }
+    exit 0
+  }
+  else => {
+    eprint "usage: xsh upstream.xsh PLAN PORT_FILE LOG_FILE"
     exit 2
   }
 }
