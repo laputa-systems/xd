@@ -64,5 +64,20 @@
   {"name":"a restored owner has a fence the original used","file":"xd/runtime.xsh","find":"max(generation + 1, ?)","replace":"max(generation + 1, ? * 0)"},
   {"name":"an older schema is taken as it is","file":"xd/runtime.xsh","find":"if version < SCHEMA.len() {","replace":"if version < 1 {"},
   {"name":"cancelling in an unopened backup drops an effect","file":"xd/runtime.xsh","find":"CASE restored WHEN 1 THEN 'doubt' ELSE 'dropped' END","replace":"'dropped'"},
-  {"name":"an upgrade changes the keys of open effects","file":"xd/runtime.xsh","find":"if digest == null { \"\" }","replace":"if digest == null { \".\" }"}
+  {"name":"an upgrade changes the keys of open effects","file":"xd/runtime.xsh","find":"if digest == null { \"\" }","replace":"if digest == null { \".\" }"},
+  {"name":"prune deletes the effects of the root it keeps","file":"xd/runtime.xsh","find":"DELETE FROM effect WHERE task IN (SELECT id FROM task WHERE {below})","replace":"DELETE FROM effect WHERE task = ?1 OR task IN (SELECT id FROM task WHERE {below})"},
+  {"name":"a clean close does not forgive restarts","file":"xd/runtime.xsh","find":"UPDATE task SET restarts = 0 WHERE phase <> 'done' AND restarts > 0","replace":"UPDATE task SET restarts = 0 WHERE phase = 'never'"},
+  {"name":"the note given up is unbounded","file":"xd/runtime.xsh","find":"let refusal = f\"gave up after {effect.attempt} attempts: {note}\"\n        let _ = fits(.Rejected(refusal))?","replace":"let refusal = f\"gave up after {effect.attempt} attempts: {note}\""},
+  {"name":"a newer schema is switched to a write-ahead log","file":"xd/runtime.xsh","find":"if version > SCHEMA.len() {","replace":"if version > SCHEMA.len() + 1000 {"},
+  {"name":"an unclean old schema is migrated before it is checked","file":"xd/runtime.xsh","find":"if clean == 0 {","replace":"if false {"},
+  {"name":"a decision does not bound its note","file":"xd/runtime.xsh","find":"let _ = fits(finding)?\n  let seq = begin(db)?\n  defer undo(db)\n  let effect = effect_row(db, task, number)?","replace":"let seq = begin(db)?\n  defer undo(db)\n  let effect = effect_row(db, task, number)?"},
+  {"name":"a decision gives a last attempt no room","file":"xd/runtime.xsh","find":"attempts = max(attempts, attempt + 1)","replace":"attempts = attempts"},
+  {"name":"a cancel reason is unbounded","file":"xd/runtime.xsh","find":"let _ = model.encode(why)?\n  let seq = begin(db)?","replace":"let seq = begin(db)?"},
+  {"name":"a child needs no valid name, kind or version","file":"xd/model.xsh","find":"if !name_ok(child.name) or !name_ok(child.kind) or child.version < 1 { return \"a child needs a valid name, kind and version\" }","replace":"if false { return \"a child needs a valid name, kind and version\" }"},
+  {"name":"a sleep may have a negative deadline","file":"xd/model.xsh","find":"return refuse(\"a deadline is not negative\") when due < 0","replace":"return refuse(\"a deadline is not negative\") when due < -1000000"},
+  {"name":"a wait may have a negative deadline","file":"xd/model.xsh","find":"return refuse(\"a deadline is not negative\") when due != null and due < 0","replace":"return refuse(\"a deadline is not negative\") when due != null and due < -1000000"},
+  {"name":"waiting needs no distinct keys","file":"xd/model.xsh","find":"if keys.is_empty() or keys.len() > SIGNALS or !distinct(keys) { return refuse(\"waiting needs distinct signal keys\") }","replace":"if false { return refuse(\"waiting needs distinct signal keys\") }"},
+  {"name":"a join needs no names","file":"xd/model.xsh","find":"if names.is_empty() or !distinct(names) { return refuse(\"a join needs distinct children\") }","replace":"if false { return refuse(\"a join needs distinct children\") }"},
+  {"name":"a cancelled task may join","file":"xd/model.xsh","find":"return refuse(\"a cancelled task cannot join\") when facts.cancelled","replace":"return refuse(\"a cancelled task cannot join\") when false"},
+  {"name":"an invalid kind is refused after a file is made","file":"xd/runtime.xsh","find":"  check_kinds(kinds)\n  let lock = fs.lock","replace":"  let lock = fs.lock"}
 ]
