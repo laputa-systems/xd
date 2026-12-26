@@ -189,18 +189,25 @@ it: linux-x64 sha256 `458d7ea78ba2041b8dbca94a7ff710afd8ede3eb2eb58437088f0a4c0d
 FX 0.0.21 `689b2a5a...`, xd main `3d00c6392b1f51012d473f8c1e3e186fbd3a4de5`. Threadripper x86_64,
 `admission=real`.
 
-`xsh dev/pilot.xsh --all --usr-src .../usr --xfx-src .../xfx-c56bf12` at xd main `3d00c63`:
-`baseline`, `coordinator_kill`, `duplicate_result`, `stale_owner`, `pending_approval`, `uncertain_effect`
-and `rollback` passed; `worker_disconnect` failed on the old assertion `pilot resume final state: [succeeded]
-is not [failed]` — the expected consequence of the xfx `c56bf12` fix. The scenario now asserts the artifact's
+`xsh dev/pilot.xsh --all --usr-src .../usr --xfx-src .../xfx-c56bf12` at xd main `3d00c63` first
+passed 7/8 and failed `worker_disconnect` on the old assertion `pilot resume final state: [succeeded] is
+not [failed]` — the expected consequence of the xfx `c56bf12` fix. The scenario now asserts the artifact's
 behavior: if the pilot resume ends `succeeded`, the scenario requires the same native session, no blind
 replay (marker written once), the resumed reply, and `turn_interrupted` (`reason: interrupted`) plus
 `turn_committed` in the session log; otherwise it keeps the `failed` + `protocol` assertions (verified at
-the D6 pin `ecbd186` on macOS, `pilot_final=failed ... result=pass`). With the updated scenario on
-threadripper at `c56bf12`, `admission=real`:
+the D6 pin `ecbd186` on macOS, `pilot_final=failed ... result=pass`). At head `18cda64` on threadripper
+with `admission=real` the full `--all` run passed 8/8 with `code=0`:
 
 ```
+d6 baseline pilot=pass incumbent=pass admissions=1,1 duplicate_admissions=0 lease_released=true,true changed=pilot.txt xfx_stop=end_turn steps=20 admission=real result=pass
+d6 coordinator_kill pilot=pass incumbent=pass generations=1->2->3 restarts=2 unknown=1 resolved_not_applied=1 recovered_outcome=calm inc_handoff=ok inc_stale_rejected=1 inc_admissions=1 admission=real result=pass
 d6 worker_disconnect pilot=pass incumbent=pass incumbent_after_kill=failed incumbent_resume_accepted=true incumbent_final=succeeded pilot_after_kill=failed pilot_resume_accepted=true pilot_final=succeeded no_replay=1,1 admissions=1,1 lease_released=true,true admission=real result=pass
+d6 duplicate_result pilot=pass incumbent=pass inc_journal_admitted=1 inc_journal_result=1 inc_launches=2 inc_steers=1 duplicate_admissions=1 repeated_signals=1 differing_signals=1 duplicate_settle=stale accepted_duplicate_effects=0 admissions=1,1 admission=real result=pass
+d6 stale_owner pilot=pass incumbent=pass inc_stale_rejected=2 inc_stale_accepted=0 inc_handoff_refused_alive=1 pilot_fenced=4 pilot_accepted_stale=0 pilot_generations=1->2,1->2 pilot_restarts=1 admission=real result=pass
+d6 pending_approval pilot=pass incumbent=pass inc_permission_requests=1 inc_allow_decisions=1 inc_reject_decisions=0 inc_hook_blocks=1 inc_allow_ran=1 inc_deny_ran=0 pilot_allow_ran=1 pilot_deny_ran=0 pilot_early_signal=delivered,delivered unapproved_runs=0 admission=real result=pass
+d6 uncertain_effect pilot=pass incumbent=pass inc_state=unknown_or_interrupted inc_marker=1 inc_resume_refused=true inc_cancel_released=false pilot_unknown=1 resolved_applied=1 resolved_not_applied=1 applied_markers=1 retry_markers=2 blind_replays=0 admission=real result=pass
+d6 rollback pilot=pass incumbent=pass naive_resume=failed native_changed=true attempts=1->2 route_switches=1 model_requests=4 control=equal admission=real result=pass
+code=0
 ```
 
 Still blocked/pending for the complete step-2 record: the full `--all` rerun at the updated head and at the
