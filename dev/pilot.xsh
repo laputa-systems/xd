@@ -65,7 +65,10 @@
 ##!
 ##! Each selected scenario prints one line `d6 NAME pilot=pass|fail incumbent=pass|fail ... result=pass|fail`,
 ##! appends JSONL records to the evidence file, and the exit status is 0 only when every selected scenario
-##! passed.
+##! passed. Under real host admission each usr worker lab also emits a `resources` record at scenario end
+##! (`cpu_ms` and `peak_rss_bytes` from its cgroup leaf before it is dropped), and `baseline` session records
+##! carry `wall_ms` and the reported `usage`; a launch refused with `host budget busy` (no worker started) is
+##! retried by `bridge_wait` for up to 240 s.
 
 use bytes
 use env
@@ -131,6 +134,7 @@ var live_selftest = false
 
 var live_handles: List[ProcessHandle] = []
 var live_labs: List[Lab] = []
+var lab_resources: List[Map[Any]] = []
 
 proc env_of(name: Str, default: Str) -> Str {
   env.get_or(name, default) ?? default
@@ -749,8 +753,18 @@ proc bridge(lab: Lab, argv: List[Str]) -> Result[Said, Error] {
        f"GIT_CEILING_DIRECTORIES={lab.ns.root}", launcher.display(), @argv])
 }
 
+proc bridge_wait(lab: Lab, argv: List[Str], limit_ms = 240000) -> Result[Said, Error] {
+  let deadline = time.now() + limit_ms
+  loop {
+    let ran = bridge(lab, argv)?
+    return Ok(ran) when ran.code == 0 or !("host budget busy" in ran.err)
+    assert time.now() < deadline, f"the host admission budget stayed busy for {limit_ms} ms"
+    time.sleep(5s)
+  }
+}
+
 proc bridge_ok(lab: Lab, argv: List[Str]) -> Result[Said, Error] {
-  let ran = bridge(lab, argv)?
+  let ran = bridge_wait(lab, argv)?
   assert ran.code == 0, f"subagent-bridge {argv[0]} failed ({ran.code}): {one_line(lab.ns, ran.err)}"
   Ok(ran)
 }
@@ -808,8 +822,41 @@ proc drop_leaf(name: Str) {
   if leaf.exists() ?? false { let _ = leaf.remove_dir() }
 }
 
+proc lab_resources_of(lab: Lab) -> Map[Any] {
+  var cpu_usec = 0
+  var peak = 0
+  var seen = false
+  if lab.state.exists() ?? false {
+    for entry in fs.children(lab.state) ?? { |_| return {} } {
+      continue unless entry.name.ends_with(".fx.json.job.json")
+      let nonce = entry.name.replace(".fx.json.job.json", with: "")
+      let leaf = fp"{env_of("USR_ADMISSION_TREE", "/sys/fs/cgroup/experimental")}/agent/bridge-fx-{nonce}"
+      if let Ok(cpu) = (leaf / "cpu.stat").read_text() {
+        for line in cpu.split("\n") {
+          if line.starts_with("usage_usec ") {
+            let fields = line.split(" ")
+            if fields.len() > 1 { cpu_usec += fields[1].trim().parse_int() ?? 0 }
+          }
+        }
+        seen = true
+      }
+      if let Ok(text) = (leaf / "memory.peak").read_text() {
+        let value = text.trim().parse_int() ?? 0
+        if value > peak { peak = value }
+        seen = true
+      }
+    }
+  }
+  return {} unless seen
+  {cpu_ms: cpu_usec / 1000, peak_rss_bytes: peak}
+}
+
 proc finish_lab(lab: Lab) {
   guard lab.state.exists() ?? false else { return }
+  let measured = lab_resources_of(lab)
+  if !measured.is_empty() {
+    lab_resources += [measured.set("lab", lab.name).set("admission", admission_name(lab.ns))]
+  }
   for entry in fs.children(lab.state) ?? { |_| return } {
     if entry.name.ends_with(".fx.json.job.json") {
       let nonce = entry.name.replace(".fx.json.job.json", with: "")
@@ -1119,8 +1166,10 @@ proc scenario_baseline(ns: Ns) -> Result[Str, Error] {
   ]
   let inc_model = model_start("fx", plan_steps)?
   let inc_lab = lab_create(ns, "a-inc", inc_model.listener.port, "incumbent")?
+  let inc_started = time.now()
   let inc_id = start_worker(inc_lab, paths, 1)?
   let inc_end = wait_terminal(inc_lab, inc_model, inc_id)?
+  let inc_wall = time.now() - inc_started
   let _ = inc_model.listener.close()
   pilot.same("incumbent state", pilot.at(inc_end.status, ["state"]), "succeeded")
   pilot.same("incumbent claim", pilot.at(inc_end.status, ["acceptance_claim"]), "met")
@@ -1130,7 +1179,7 @@ proc scenario_baseline(ns: Ns) -> Result[Str, Error] {
   pilot.same("incumbent admissions", f"{session_ids(inc_lab)?.len()}", "1")
   let inc_state: Map[Any] = {state: pilot.at(inc_end.status, ["state"]), claim: pilot.at(inc_end.status, ["acceptance_claim"]),
                    changed: pilot.at(inc_end.status, ["changed_paths"]), backend: pilot.at(inc_end.status, ["backend"]),
-                   admissions: "1", leases: "0"}
+                   admissions: "1", leases: "0", wall_ms: f"{inc_wall}", usage: json.get(inc_end.status, ["usage"], null)}
   emit(ns, "baseline", "incumbent", "session", inc_state)
   finish_lab(inc_lab)
 
@@ -1141,8 +1190,10 @@ proc scenario_baseline(ns: Ns) -> Result[Str, Error] {
   ]
   let pilot_model = model_start("xfx", pilot_plan)?
   let pilot_lab = lab_create(ns, "a-pilot", pilot_model.listener.port, "pilot")?
+  let pilot_started = time.now()
   let pilot_id = start_worker(pilot_lab, paths, 1)?
   let pilot_end = wait_terminal(pilot_lab, pilot_model, pilot_id)?
+  let pilot_wall = time.now() - pilot_started
   let _ = pilot_model.listener.close()
   pilot.same("pilot state", pilot.at(pilot_end.status, ["state"]), "succeeded")
   pilot.same("pilot claim", pilot.at(pilot_end.status, ["acceptance_claim"]), "met")
@@ -1168,7 +1219,8 @@ proc scenario_baseline(ns: Ns) -> Result[Str, Error] {
   pilot.same("pilot provider", pilot.at(record_of(pilot_lab, pilot_id)?, ["execution", "selection", "provider"]), "omlx")
   let pilot_state: Map[Any] = {state: pilot.at(pilot_end.status, ["state"]), claim: pilot.at(pilot_end.status, ["acceptance_claim"]),
                      changed: pilot.at(pilot_end.status, ["changed_paths"]), backend: pilot.at(pilot_end.status, ["backend"]),
-                     admissions: "1", leases: "0", xfx_stop: "end_turn", steps: "20"}
+                     admissions: "1", leases: "0", xfx_stop: "end_turn", steps: "20", wall_ms: f"{pilot_wall}",
+                     usage: json.get(pilot_end.status, ["usage"], null)}
   emit(ns, "baseline", "pilot", "session", pilot_state)
   finish_lab(pilot_lab)
   pilot.same("backends", pilot.at(pilot_state, ["backend"]), "fx")
@@ -1337,7 +1389,7 @@ proc scenario_worker_disconnect(ns: Ns) -> Result[Str, Error] {
     pilot.same(f"{mode} no replay after kill", f"{file_count(lab.work / marker)?}", "1")
     let feedback = lab.root / "feedback.txt"
     feedback.write("go on after the disconnect\n")
-    let resumed = bridge(lab, ["resume", lab.repository.display(), id, feedback.display()])?
+    let resumed = bridge_wait(lab, ["resume", lab.repository.display(), id, feedback.display()])?
     var final_state = state_after
     var resume_accepted = false
     var resume_note = "accepted"
@@ -1802,7 +1854,7 @@ proc scenario_uncertain_effect(ns: Ns) -> Result[Str, Error] {
   pilot.same("incumbent marker", f"{file_count(marker)?}", "1")
   let feedback = lab.root / "feedback.txt"
   feedback.write("go on after the crash\n")
-  let resumed = bridge(lab, ["resume", lab.repository.display(), id, feedback.display()])?
+  let resumed = bridge_wait(lab, ["resume", lab.repository.display(), id, feedback.display()])?
   pilot.expect(resumed.code != 0, "the incumbent resumed an unknown_or_interrupted run")
   pilot.expect("not known complete" in resumed.err or "unknown_or_interrupted" in resumed.err or "interrupted" in resumed.err,
                f"the incumbent resume refusal named something else: {one_line(ns, resumed.err)}")
@@ -2117,7 +2169,7 @@ proc scenario_rollback(ns: Ns) -> Result[Str, Error] {
   replace_once(lab.checkout / "tools/policy/policy_data.xsh", wrapper_digest, FX_DIGESTS[ns.target.policy])
   let feedback = lab.root / "feedback.txt"
   feedback.write("continue on the incumbent from the acknowledged work\n")
-  let naive = bridge(lab, ["resume", lab.repository.display(), id, feedback.display()])?
+  let naive = bridge_wait(lab, ["resume", lab.repository.display(), id, feedback.display()])?
   var naive_state = "refused"
   var naive_note = one_line(ns, naive.err)
   var base_asked = first.model.asked
@@ -2436,6 +2488,8 @@ for chosen in selected {
       failures += 1
     }
   }
+  for row in lab_resources { emit(ns, chosen, "resources", "lab", row) }
+  lab_resources = []
 }
 cleanup_all()
 if failures > 0 { exit 1 }
