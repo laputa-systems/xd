@@ -18,7 +18,8 @@ export type ObservedEffect = {key: Str, operation: Str, state: Str, note: Str?, 
 ## What a parked task waits for. `deadline` is the task's due time in milliseconds, when it has one.
 export type ObservedWait = {signals: List[Str], children: List[Str], deadline: Int?, parked: Bool}
 
-## Counters visible at the store's current generation. `fence` is the owner generation effects started under.
+## Counters visible at the store's current generation. `generation` and `fence` are both the store's current generation;
+## xd does not keep the generation an effect started under.
 export type ObservedRecovery = {attempts: Int, restarts: Int, generation: Int, fence: Int}
 
 ## One task in the `session.observe/v1` xd element shape.
