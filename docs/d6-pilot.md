@@ -47,13 +47,13 @@ installed FX binary's sha256 equals the 0.0.21 pin for the host.
 
 ## Scenarios and results (threadripper, 63.2 s total, admission=real)
 
-Each scenario asserts its counters (`pilot.same`/`pilot.expect`), including the owner generation jumps in `coordinator_kill`, the incumbent resume ending `succeeded` in the same native session and the pilot resume ending `failed` with a `protocol` error after `xfx acp` is SIGKILLed, and zero accepted stale or duplicate effects. A captain rerun on threadripper at the branch head (with the review fixes: counter asserts and lab cleanup) passed 7/7 with `code=0`, `admission=real` and `usr_xsh=29f48529...`; the pre-review head `c29bd49` also ran 7/7 in 59.4 s.
+Each scenario asserts its counters (`pilot.same`/`pilot.expect`), including the owner generation jumps in `coordinator_kill`, the incumbent resume ending `succeeded` in the same native session, and zero accepted stale or duplicate effects. After `xfx acp` is SIGKILLed the pilot resume ends `failed` with a `protocol` error on the D6 pin `ecbd186`; with xfx `c56bf12` it ends `succeeded` in the same native session with `turn_interrupted` and `turn_committed` recorded and no replay (see the step-2 rerun below; the scenario asserts whichever behavior the artifact under test has). A captain rerun on threadripper at the branch head (with the review fixes: counter asserts and lab cleanup) passed 7/7 with `code=0`, `admission=real` and `usr_xsh=29f48529...`; the pre-review head `c29bd49` also ran 7/7 in 59.4 s.
 
 | Scenario | Pilot counters | Incumbent counters |
 | --- | --- | --- |
 | `baseline` | usr start -> `xfx acp`: succeeded, claim met, changed `pilot.txt`, 1 admission, 0 leases, step budget (`MAX_STEPS`) 20, `end_turn` | usr start -> FX 0.0.21: succeeded, claim met, changed `pilot.txt`, 1 admission, 0 leases |
 | `coordinator_kill` | SIGKILL xd owner mid provider request; restart idle (generation asserted to advance); unknown 1 -> resolve not-applied; next owner generation asserted to advance again (1->2->3); recovered outcome equals calm (`end_turn`, same text and usage) | SIGKILL usr MCP owner; new owner generation 2; handoff; stale old target rejected 1; succeeded, 1 admission |
-| `worker_disconnect` | SIGKILL `xfx acp` child: state failed, resume accepted, final failed (`protocol`: xfx refuses a session left pending by a hard kill), marker written once, 1 admission, lease released | SIGKILL FX ACP child: state failed, resume accepted, final succeeded in the same native session, marker once, 1 admission, lease released |
+| `worker_disconnect` | SIGKILL `xfx acp` child: state failed, resume accepted; on the D6 pin `ecbd186` final failed (`protocol`: xfx refuses a session left pending by a hard kill); on xfx `c56bf12` final succeeded in the same native session (`turn_interrupted` + `turn_committed` in the session log, resumed reply asserted, marker written once, no replay); 1 admission, lease released | SIGKILL FX ACP child: state failed, resume accepted, final succeeded in the same native session, marker once, 1 admission, lease released |
 | `duplicate_result` | xd submit Dup 1, conflict submit 1, signal repeated 1, differs 1, duplicate settle Stale 1, accepted duplicate effects 0 | owner steer command id twice: one `admitted` + one `result` journal entry, 2 launches, 1 steer, same receipt, 1 admission |
 | `stale_owner` | old owner commit and settle Fenced after takeover (2) and after its kill (2); 0 accepted stale writes; restarts 1 | handoff refused while old owner lives 1; stale-target rejected 2; accepted 0 |
 | `pending_approval` | `Await` on `permit-<sha48>`; owner killed before decision; `xd.xsh signal allow` or `deny` delivered early; allow ran 1, deny ran 0, verdict completed, 0 unapproved runs | usr shell_guard: 1 permission request allow_once; `rule-denied` blocked by usr-hook 1; allow ran, deny ran 0 |
@@ -181,6 +181,36 @@ d6 live pilot=pass incumbent=pass xfx_state=succeeded xd_state=done fx_state=suc
 d6 live pilot=pass incumbent=pass xfx_state=succeeded xd_state=done fx_state=succeeded xfx_requests=1 xd_requests=1 token_leaks=0 admission=real selftest=true result=pass
 ```
 
+## Step-2 rerun: rebuilt xfx c56bf12 artifact (pinned usr 1ec3e421, 2026-12-26)
+
+Pins: `xsh 0.0.1 (52c07fac...)`, usr `1ec3e4215d4f5e2a60fc29f5590baead0e47f243` (exported tree, D6 pin),
+xfx `c56bf126057508af6ba7ef584d0602077ff72c2a` (exported tree; artifact rebuilt by `dev/pilot.xsh` from
+it: linux-x64 sha256 `458d7ea78ba2041b8dbca94a7ff710afd8ede3eb2eb58437088f0a4c0da8a19a`, 10588584 bytes),
+FX 0.0.21 `689b2a5a...`, xd main `3d00c6392b1f51012d473f8c1e3e186fbd3a4de5`. Threadripper x86_64,
+`admission=real`.
+
+`xsh dev/pilot.xsh --all --usr-src .../usr --xfx-src .../xfx-c56bf12` at xd main `3d00c63`:
+`baseline`, `coordinator_kill`, `duplicate_result`, `stale_owner`, `pending_approval`, `uncertain_effect`
+and `rollback` passed; `worker_disconnect` failed on the old assertion `pilot resume final state: [succeeded]
+is not [failed]` — the expected consequence of the xfx `c56bf12` fix. The scenario now asserts the artifact's
+behavior: if the pilot resume ends `succeeded`, the scenario requires the same native session, no blind
+replay (marker written once), the resumed reply, and `turn_interrupted` (`reason: interrupted`) plus
+`turn_committed` in the session log; otherwise it keeps the `failed` + `protocol` assertions (verified at
+the D6 pin `ecbd186` on macOS, `pilot_final=failed ... result=pass`). With the updated scenario on
+threadripper at `c56bf12`, `admission=real`:
+
+```
+d6 worker_disconnect pilot=pass incumbent=pass incumbent_after_kill=failed incumbent_resume_accepted=true incumbent_final=succeeded pilot_after_kill=failed pilot_resume_accepted=true pilot_final=succeeded no_replay=1,1 admissions=1,1 lease_released=true,true admission=real result=pass
+```
+
+Still blocked/pending for the complete step-2 record: the full `--all` rerun at the updated head and at the
+landed usr `xfx-worker` route + `worker_rollback` (usr PR #400 and `feat/worker-rollback`, not merged yet),
+the paired resource numbers (wall, CPU, peak RSS, tokens/cache, wake latency) beside the incumbent, and
+the ONE bounded real live-provider turn (the usr captain's first attempt through the real pinned
+`xfx acp c56bf12` + usr bridge admission + trusted-side proxy got HTTP 429 `GoUsageLimitError`, "OpenCode
+Go usage limit reached (weekly, resets in 1d 14h)"; no other approved credential is reachable, so the
+harness stays prepared with offline selftest evidence only).
+
 ## Not covered
 
 - A live provider turn in the default scenarios: the model is always the scripted loopback server (no
@@ -190,6 +220,8 @@ d6 live pilot=pass incumbent=pass xfx_state=succeeded xd_state=done fx_state=suc
 - The durable xd owner inside ACP: `xfx acp` is the worker entrypoint and `xfx.turn` is a separate owner.
 - Resuming an xfx ACP session after SIGKILL with the D6 pin `ecbd186`: its `xfx acp` refuses the pending
   session, so usr's resume is accepted then fails; xfx `c56bf12` fixes it (`session/resume` records
-  `turn_interrupted` and continues from the committed prefix; `xfx ask --resume` still refuses), and the
-  step-2 rerun repeats the pilot against the rebuilt `c56bf12` artifact and the landed usr route.
+  `turn_interrupted` and continues from the committed prefix; `xfx ask --resume` still refuses); the
+  step-2 rerun below repeats the pilot against the rebuilt `c56bf12` artifact at pinned usr `1ec3e421`,
+  and the rerun against the landed usr `xfx-worker` route is still pending usr PRs #400 and
+  `feat/worker-rollback`.
 - Reboots, multiple hosts and hostile local users.
