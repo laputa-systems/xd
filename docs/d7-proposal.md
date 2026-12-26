@@ -159,16 +159,16 @@ pre-adoption conditions.
 1. ~~`xfx acp` refuses `session/resume` of a session left pending by a hard kill~~: fixed in xfx `c56bf12`
    (`session/resume` succeeds on the same session, records `turn_interrupted` and continues from the
    committed prefix without replaying the interrupted provider request or tool; `xfx ask --resume` keeps
-   its refusal). The step-2 rerun repeats the D6 pilot against the rebuilt `c56bf12` artifact and the
-   landed usr route (not run yet at this writing; pins in [d6-pilot](d6-pilot.md) still name the first
-   D6 artifact).
+   its refusal). The step-2 reruns repeated the D6 pilot against the rebuilt `c56bf12` artifact and the
+   landed usr routes (`1638253b` 8/8, `5d99a40f` 8/8 with `rollback_xfx`; see [d6-pilot](d6-pilot.md)).
 2. No live provider turn ran in D4/D6 (scripted loopback only). The bounded live harness is prepared
    (`dev/pilot.xsh --scenarios live`, `--live-selftest` passes offline; see [d6-pilot](d6-pilot.md)); the
    principal authorized ONE bounded live turn on an approved route (not ChatGPT subscription), run by the
    usr captain through the landed usr `xfx-worker` route and its trusted loopback proxy.
 3. Pi worker and macOS host admission were not exercised; real cgroup admission ran on threadripper only.
 4. The durable xd owner is a separate process from `xfx acp`; usr's default-off opt-in xfx-worker route
-   and observation adapter are not landed in usr main yet (XR-7 in progress).
+   (PR #400, usr `1638253b`), native `worker_rollback` (PR #403, `5d99a40f`) and the observation adapter
+   are landed in usr main; the route stays off by default.
 5. No head-to-head resource measurement against the incumbent (see Measurements).
 6. D6 ran one host without reboots/multi-host; xd's own reboot/power-cut evidence is separate.
 7. The first D6 artifact was built from `ecbd186`; xfx main moved on (provider identity, usage alignment,
@@ -176,7 +176,7 @@ pre-adoption conditions.
    artifact and the landed usr `xfx-worker` route at exact pins in the step-2 rerun.
 8. Two XSH runtime pins remain in the worker path: xd and xfx share 52c07fac, usr's worker runtime stays
    at 5490e600 until usr bumps it.
-9. Rollback: planned, not yet landed. The executed rollback drill (`dev/pilot.xsh --scenarios rollback`,
+9. Rollback: landed in usr and exercised offline. The executed rollback drill (`dev/pilot.xsh --scenarios rollback`,
    passing on threadripper with real admission and on macOS; see [d6-pilot](d6-pilot.md)) switches a
    settled lane from the pilot worker to the incumbent FX 0.0.21 with a fresh native session in the same
    usr session record, lease and worktree, keeps acknowledged work, does not replay tools, and equals an

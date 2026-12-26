@@ -365,7 +365,7 @@ remains what `--all` runs at usr revisions without the native command.
 
 Evidence at xd main `f5565df` plus this change, usr `5d99a40fe2e18a25d08b6e620ca806e0338073ce`, xfx
 `c56bf12` (threadripper: rebuilt artifact `458d7ea7…`; macOS: the pinned release archive `498fd566…` used
-as the lab's Xfx payload), xsh 52c07fac, usr runtime 29f48529:
+as the lab's Xfx payload), xsh 52c07fac, usr runtime 29f48529 (linux-x64; macOS arm64 uses 64a277b8…):
 
 ```
 # macOS arm64, admission=off, pinned darwin-arm64 archive
@@ -395,6 +395,7 @@ worker_disconnect for the paired comparison.
   (8/8) and at the landed usr routes `1638253b` (8/8) and `5d99a40f` (7/8: native `worker_rollback`
   refuses a same-target rollback in the lab; see "Step-2 rerun at the landed usr routes" above). Native
   `worker_rollback` is exercised end to end offline on a scripted `xfx-fallback` session by
-  `rollback_xfx` above (and by usr's `a-real-xfx-session-rolls-back-to-fx`); the same on the real opt-in
-  route with a live provider is still blocked on the provider quota.
+  `rollback_xfx` above; usr's `a-real-xfx-session-rolls-back-to-fx` (usr #406, `502b1b92`) runs the same
+  drill with the real archive inside usr's own bridge fixture); the same on the real opt-in route with a
+  live provider is still blocked on the provider quota.
 - Reboots, multiple hosts and hostile local users.
