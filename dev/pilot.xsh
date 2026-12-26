@@ -1359,9 +1359,17 @@ proc scenario_worker_disconnect(ns: Ns) -> Result[Str, Error] {
         pilot.same(f"{mode} no blind replay after a refused resume", f"{file_count(lab.work / marker)?}", "1")
       }
       if mode == "pilot" {
-        pilot.same("pilot resume final state", final_state, "failed")
-        let error_text = pilot.at(ended.status, ["error"])
-        pilot.expect("protocol" in error_text, f"pilot: the resume refusal was not a protocol error: {error_text}")
+        if final_state == "succeeded" {
+          let log_text = xfx_session_log(lab, native_before)?
+          pilot.expect("\"kind\":\"turn_interrupted\"" in log_text and "\"reason\":\"interrupted\"" in log_text,
+                       "pilot: the resumed xfx session has no turn_interrupted record for the killed turn")
+          pilot.expect("\"kind\":\"turn_committed\"" in log_text, "pilot: the resumed xfx turn was not committed")
+          pilot.same("pilot resumed turn text", pilot.at(ended.status, ["last_assistant_text"]), "proof\nACCEPTANCE: met")
+        } else {
+          pilot.same("pilot resume final state", final_state, "failed")
+          let error_text = pilot.at(ended.status, ["error"])
+          pilot.expect("protocol" in error_text, f"pilot: the resume refusal was not a protocol error: {error_text}")
+        }
       }
       if mode == "incumbent" {
         pilot.same("incumbent resume final state", final_state, "succeeded")
@@ -2057,6 +2065,17 @@ proc read_lines(location: Path) -> Result[List[Any], Error] {
   let text = (location.read_text() ?? "").trim()
   return Ok([]) when text == ""
   Ok([json.decode(line)? for line in text.split("\n") if line.trim() != ""])
+}
+
+proc xfx_session_log(lab: Lab, native: Str) -> Result[Str, Error] {
+  if let Ok(entries) = fs.children(lab.state) {
+    for entry in entries {
+      continue unless entry.name.ends_with(".fx-home")
+      let log = entry.path / f"sessions/v2/{native}/log.jsonl"
+      if let Ok(text) = log.read_text() { return Ok(text) }
+    }
+  }
+  fail f"no xfx session log for {native} in the lab state"
 }
 
 proc rollback_outcome(status: Any) -> Str {
