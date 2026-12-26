@@ -88,7 +88,7 @@ type Said = {code: Int, out: Str, err: Str}
 type Target = {artifact: Str, triple: Str, policy: Str}
 type Ns = {
   root: Path, home: Path, labs: Path, cache: Path, tmp: Path, usr: Path, xfx_src: Path, xfx: Path, xd: Path,
-  xsh: Path, xsh_version: Str, target: Target, usr_sha: Str, xfx_sha: Str, xd_sha: Str, fx_sha: Str,
+  xsh: Path, xsh_version: Str, target: Target, usr_sha: Str, xfx_sha: Str, xd_sha: Str, fx_sha: Str, usr_xsh: Str,
   artifact: Path, artifact_sha: Str, artifact_bytes: Int, admission: Str, cache_seeded: Bool, evidence: Path,
 }
 type Lab = {ns: Ns, name: Str, root: Path, checkout: Path, repository: Path, work: Path, state: Path, mode: Str}
@@ -99,6 +99,9 @@ type Discovery = {owner_id: Str, owner_generation: Int, pid: Int, socket: Str}
 type ProbeView = {id: Str, kind: Str, version: Int, input: Any, checkpoint: Any, cancel_reason: Str?, live: Int, revision: Int}
 type ProbeEffect = {task: Str, number: Int, key: Str, operation: Str, payload: Any, attempt: Int, probe: Int, fence: Int, ticket: Int, note: Str?}
 type ProbeRecord = {generation: Int, identity: Str, view: ProbeView, effect: ProbeEffect}
+
+var live_handles: List[ProcessHandle] = []
+var live_labs: List[Lab] = []
 
 proc env_of(name: Str, default: Str) -> Str {
   env.get_or(name, default) ?? default
@@ -345,14 +348,17 @@ proc build_namespace(dir: Path, usr_src: Path, xfx_src_repo: Path, xfx_rev: Str,
   }
   assert seeded, f"the pinned XSH runtime for {target.triple} is not cached; run dev/acquire or place {wanted_digest} in ~/.cache/usr-xsh"
   let fx = find_fx()?
+  assert fx.exists() ?? false, "the released FX 0.0.21 binary is not installed at ~/.local/bin/fx"
+  let fx_sha = hash.digest_file(fx, "sha256")?.hex()
+  assert fx_sha == FX_DIGESTS[target.policy], f"the installed FX binary {fx_sha} does not match the 0.0.21 pin for {target.policy}"
   let probe = owner_admit_probe(Ns(root:, home:, labs:, cache:, tmp: tmpdir, usr:, xfx_src:, xfx:, xd:, xsh:, xsh_version:, target:,
-    usr_sha: "", xfx_sha: "", xd_sha: "", fx_sha: "", artifact:, artifact_sha: "", artifact_bytes: 0, admission: "", cache_seeded: false, evidence:))?
+    usr_sha: "", xfx_sha: "", xd_sha: "", fx_sha: "", usr_xsh: "", artifact:, artifact_sha: "", artifact_bytes: 0, admission: "", cache_seeded: false, evidence:))?
   let artifact_sha = hash.digest_file(artifact, "sha256")?.hex()
   let artifact_bytes = fs.stat(artifact, follow_symlinks: true)?.size
   let git_said = say(["git", "-C", checkout.display(), "rev-parse", "HEAD"])?
   let xd_sha = if git_said.code == 0 { git_said.out.trim() } else { ((checkout / "REV").read_text() ?? "exported").trim() }
   Ok(Ns(root:, home:, labs:, cache:, tmp: tmpdir, usr:, xfx_src:, xfx:, xd:, xsh:, xsh_version:, target:, usr_sha:, xfx_sha: chosen, xd_sha:,
-       fx_sha: if fx.exists() ?? false { hash.digest_file(fx, "sha256")?.hex() } else { "" }, artifact:, artifact_sha:,
+       fx_sha:, usr_xsh: wanted_digest, artifact:, artifact_sha:,
        artifact_bytes:, admission: if probe { "" } else { "off" }, cache_seeded: seeded, evidence:))
 }
 
@@ -491,6 +497,7 @@ proc lab_create(ns: Ns, name: Str, port: Int, mode: Str) -> Result[Lab, Error] {
   let _ = git_ok(lab.repository, ["add", "."])?
   let _ = git_ok(lab.repository, ["commit", "-qm", "init"])?
   let _ = git_ok(lab.repository, ["worktree", "add", "-qb", "lane-a", lab.work.display()])?
+  live_labs += [lab]
   Ok(lab)
 }
 
@@ -647,6 +654,7 @@ proc mcp_start(lab: Lab, name: Str) -> Result[Server, Error] {
   let argv = [launcher.display(), "mcp", "--repo", lab.repository.display()]
   let child = spawn process.command_argv(argv[0], argv, cwd: home, env: values, env_clear: true, stdin: pipe,
                                           stdout: home / "out", stderr: home / "err")?
+  live_handles += [child]
   Ok(Server(handle: child, input:, home:, out: home / "out"))
 }
 
@@ -701,11 +709,24 @@ proc mcp_refusal(server: Server, serial: Int, name: Str, given: Any) -> Result[S
 
 proc mcp_stop(server: Server) {
   let _ = unix.close_fd(server.input)
-  let done = process.wait_timeout([server.handle], 5s)?
-  if done == null {
-    let _ = process.kill(server.handle.pid, "KILL")
-    let _ = process.wait_timeout([server.handle], 2s)?
+  stop_handle(server.handle)
+}
+
+proc stop_handle(handle: ProcessHandle) {
+  if let Ok(done) = process.wait_timeout([handle], 0ms) {
+    if done == null {
+      let _ = process.kill(handle.pid, "KILL")
+      let _ = process.wait_timeout([handle], 2s)
+    }
   }
+  Ok(())
+}
+
+proc cleanup_all() {
+  for lab in live_labs { finish_lab(lab) }
+  for handle in live_handles { stop_handle(handle) }
+  live_labs = []
+  live_handles = []
   Ok(())
 }
 
@@ -792,6 +813,7 @@ proc xd_lines(said: Said) -> Result[List[Any], Error> {
 proc owner_spawn(ns: Ns, args: List[Str], out_file: Path, err_file: Path) -> Result[ProcessHandle, Error] {
   let module_path = f"{ns.xfx}/src:{ns.xfx}/modules:{ns.xfx_src}/integrations/xd/src:{ns.xd}"
   let handle = spawn run env -i HOME=$ns.root TMPDIR=$ns.tmp PATH=/usr/local/bin:/usr/bin:/bin XSH_MODULE_PATH=$module_path $ns.xsh $ns.xd/owner.xsh @args > $out_file 2> $err_file ?
+  live_handles += [handle]
   Ok(handle)
 }
 
@@ -944,6 +966,8 @@ proc scenario_coordinator_kill(ns: Ns) -> Result[Str, Error] {
   let _ = process.wait_timeout([server_a.handle], 2s)?
   let server_b = mcp_start(lab, "b")?
   let owner_b = wait_owner(lab, server_b)?
+  pilot.expect(owner_b.owner_generation > owner_a.owner_generation,
+               f"the incumbent owner generation {owner_b.owner_generation} did not advance past {owner_a.owner_generation}")
   mcp_initialize(server_b)
   let handed = mcp_call(server_b, 2, "worker_handoff", {cwd: lab.repository.display(), session_id: id})?
   pilot.same("handoff changed", pilot.at(handed, ["changed"]), "true")
@@ -1000,6 +1024,7 @@ proc scenario_coordinator_kill(ns: Ns) -> Result[Str, Error] {
       let _ = wait second
       let ran2 = read_json_line(out2)?
       gen_after_kill = json.get(ran2, ["generation"], 0).require(Int)?
+      pilot.expect(gen_after_kill > 1, f"the second owner generation {gen_after_kill} did not advance past the killed owner's")
       pilot.same("the second owner report", pilot.at(ran2, ["status"]), "idle")
       pilot.same("the second owner did not resubmit", pilot.at(ran2, ["submitted"]), "false")
       let open = xd_lines(xd_ok(ns, ["unresolved", store.display()])?)?
@@ -1015,6 +1040,7 @@ proc scenario_coordinator_kill(ns: Ns) -> Result[Str, Error] {
       let _ = process.wait_timeout([third], 10s)?
       let ran3 = read_json_line(out3)?
       gen_final = json.get(ran3, ["generation"], 0).require(Int)?
+      pilot.expect(gen_final > gen_after_kill, f"the final owner generation {gen_final} did not advance past {gen_after_kill}")
       pilot.same("the recovered status", pilot.at(ran3, ["status"]), "done")
       pilot.same("the recovered verdict", pilot.at(ran3, ["verdict"]), "completed")
       recovered = pilot_outcome(ran3, ["stop", "text", "steps", "inputs", "outputs"])
@@ -1089,7 +1115,15 @@ proc scenario_worker_disconnect(ns: Ns) -> Result[Str, Error] {
         resume_note = pilot.at(ended.status, ["error"])
         pilot.expect(final_state in ["failed", "interrupted", "unknown_or_interrupted"],
                      f"{mode}: the resumed run ended in an unexpected state {final_state}")
+        if mode == "pilot" {
+          pilot.same("pilot resume refusal state", final_state, "failed")
+          pilot.expect("protocol" in resume_note, f"pilot: the resume refusal was not a protocol error: {resume_note}")
+        }
         pilot.same(f"{mode} no blind replay after a refused resume", f"{file_count(lab.work / marker)?}", "1")
+      }
+      if mode == "incumbent" {
+        pilot.same("incumbent resume final state", final_state, "succeeded")
+        pilot.same("incumbent native session kept", native_session(lab, id)?, native_before)
       }
     } else {
       resume_accepted = false
@@ -1610,6 +1644,7 @@ proc scenario_uncertain_effect(ns: Ns) -> Result[Str, Error] {
 }
 
 proc run_scenario(ns: Ns, name: Str) -> Result[Str, Error] {
+  defer { let _ = cleanup_all() }
   match name {
     "baseline" => scenario_baseline(ns)
     "coordinator_kill" => scenario_coordinator_kill(ns)
@@ -1664,9 +1699,9 @@ if all_flag or scenarios_arg == "" {
   }
 }
 let ns = build_namespace(fp"{namespace_arg}", fp"{usr_src_arg}", fp"{xfx_src_arg}", xfx_rev_arg, evidence_arg)?
-print f"d6 namespace root=$NS admission={admission_name(ns)} xsh={ns.xsh_version} usr={ns.usr_sha} xfx={ns.xfx_sha} xd={ns.xd_sha} fx={ns.fx_sha} artifact={ns.artifact_sha} artifact_bytes={ns.artifact_bytes} cache_seeded={ns.cache_seeded}"
+print f"d6 namespace root=$NS admission={admission_name(ns)} xsh={ns.xsh_version} usr={ns.usr_sha} xfx={ns.xfx_sha} xd={ns.xd_sha} fx={ns.fx_sha} usr_xsh={ns.usr_xsh} artifact={ns.artifact_sha} artifact_bytes={ns.artifact_bytes} cache_seeded={ns.cache_seeded}"
 emit(ns, "namespace", "setup", "pins", {admission: admission_name(ns), xsh: ns.xsh_version, usr_sha: ns.usr_sha, xfx_sha: ns.xfx_sha,
-     xd_sha: ns.xd_sha, fx_sha: ns.fx_sha, artifact_sha: ns.artifact_sha, artifact_bytes: ns.artifact_bytes, target: ns.target.artifact,
+     xd_sha: ns.xd_sha, fx_sha: ns.fx_sha, usr_xsh: ns.usr_xsh, artifact_sha: ns.artifact_sha, artifact_bytes: ns.artifact_bytes, target: ns.target.artifact,
      cache_seeded: ns.cache_seeded, evidence: f"{ns.evidence}"})
 var failures = 0
 for chosen in selected {
@@ -1683,5 +1718,6 @@ for chosen in selected {
     }
   }
 }
+cleanup_all()
 if failures > 0 { exit 1 }
 exit 0
