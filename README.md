@@ -30,13 +30,17 @@ xd promises that a committed step is never lost and never applied twice. It does
 effect on another system happens exactly once; nobody can. It gives each effect a stable key, and when it
 cannot know whether an effect happened, it says so and waits for a decision. See [the design](docs/design.md).
 
+The CLI resolves `interactive` and `fleet` under a canonical state home (`XD_STATE_HOME`, else
+`XDG_STATE_HOME/xd`, else `~/.local/state/xd`); `xd.xsh path NAME` prints it and `xd.xsh adopt NAME LEGACY`
+copies an existing store there without removing the original. See [State home](docs/design.md#state-home).
+
 ## Checks
 
 ```sh
 xsh dev/check-runtime.xsh
 xsht check .
 xsht lint .
-xsht test                                   # 152 frozen cases, about a minute
+xsht test                                   # 155 frozen cases, about a minute
 xsh dev/controls.xsh                        # 81 deliberate defects, all of which the control suite must notice
 xsh dev/verify.xsh . "$(git rev-parse HEAD)" # score report of a clean checkout
 sudo env "PATH=$PATH" xsh dev/powercut.xsh DIRECTORY   # Linux, on a disposable machine
