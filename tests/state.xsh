@@ -281,7 +281,8 @@ test s_every_writer_is_durable { |ctx|
   if system.uname()?.sysname == "Darwin" { traced_flushes(ctx) }
 }
 
-const FLUSH_TRACER = r"""#include <fcntl.h>
+const FLUSH_TRACER = r"""#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -295,34 +296,54 @@ static int raw_fcntl(int fd, int cmd, void *arg) {
 }
 
 static void record(const char *op, int fd, int result) {
+  int saved = errno;
   const char *log = getenv("XD_FLUSH_LOG");
-  if (log == NULL) return;
+  if (log == NULL) { errno = saved; return; }
   char path[PATH_MAX];
   if (raw_fcntl(fd, F_GETPATH, path) != 0) snprintf(path, sizeof path, "<fd %d>", fd);
   char line[PATH_MAX + 64];
   int n = snprintf(line, sizeof line, "%s\t%d\t%s\n", op, result, path);
-  if (n <= 0) return;
-  int out = open(log, O_WRONLY | O_CREAT | O_APPEND, 0600);
-  if (out < 0) return;
-  ssize_t ignored = write(out, line, (size_t)n);
-  (void)ignored;
-  close(out);
+  if (n > 0) {
+    int out = open(log, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (out >= 0) {
+      ssize_t ignored = write(out, line, (size_t)n);
+      (void)ignored;
+      close(out);
+    }
+  }
+  errno = saved;
 }
 
 int xd_fcntl(int fd, int cmd, ...) {
-  va_list ap;
-  va_start(ap, cmd);
-  void *arg = va_arg(ap, void *);
-  va_end(ap);
+  void *arg = NULL;
+  switch (cmd) {
+    case F_GETFD:
+    case F_GETFL:
+    case F_GETOWN:
+    case F_FULLFSYNC:
+    case F_BARRIERFSYNC:
+      break;
+    default: {
+      va_list ap;
+      va_start(ap, cmd);
+      arg = va_arg(ap, void *);
+      va_end(ap);
+      break;
+    }
+  }
   int result = raw_fcntl(fd, cmd, arg);
+  int saved = errno;
   if (cmd == F_FULLFSYNC) record("F_FULLFSYNC", fd, result);
   else if (cmd == F_BARRIERFSYNC) record("F_BARRIERFSYNC", fd, result);
+  errno = saved;
   return result;
 }
 
 int xd_fsync(int fd) {
   int result = (int)syscall(SYS_fsync, fd);
+  int saved = errno;
   record("fsync", fd, result);
+  errno = saved;
   return result;
 }
 
@@ -395,8 +416,8 @@ proc traced_flushes(ctx: TestContext) {
   let control_records = [line.split("\t") for line in control_log.read_text()?.split("\n") if line != ""]
   let control_faults = flush_faults(control_records, raw)
   assert !control_faults.is_empty(), "the tracer found no fault in a raw WAL database flushed with plain fsync"
-  let plain = [r for r in control_records if r[0] == "fsync" and r[2] in [raw.display(), f"{raw}-wal"]]
-  assert !plain.is_empty(), "the control did not fsync its database or write-ahead log"
+  let plain = [r for r in control_records if r[0] == "fsync" and r[2] == f"{raw}-wal"]
+  assert !plain.is_empty(), "the control did not fsync its write-ahead log"
   assert [r for r in control_records if r[0] == "F_FULLFSYNC"].is_empty(), "a raw WAL database issued F_FULLFSYNC"
 }
 
