@@ -1115,11 +1115,12 @@ proc scenario_worker_disconnect(ns: Ns) -> Result[Str, Error] {
         resume_note = pilot.at(ended.status, ["error"])
         pilot.expect(final_state in ["failed", "interrupted", "unknown_or_interrupted"],
                      f"{mode}: the resumed run ended in an unexpected state {final_state}")
-        if mode == "pilot" {
-          pilot.same("pilot resume refusal state", final_state, "failed")
-          pilot.expect("protocol" in resume_note, f"pilot: the resume refusal was not a protocol error: {resume_note}")
-        }
         pilot.same(f"{mode} no blind replay after a refused resume", f"{file_count(lab.work / marker)?}", "1")
+      }
+      if mode == "pilot" {
+        pilot.same("pilot resume final state", final_state, "failed")
+        let error_text = pilot.at(ended.status, ["error"])
+        pilot.expect("protocol" in error_text, f"pilot: the resume refusal was not a protocol error: {error_text}")
       }
       if mode == "incumbent" {
         pilot.same("incumbent resume final state", final_state, "succeeded")

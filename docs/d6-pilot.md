@@ -24,7 +24,7 @@ xsh dev/pilot.xsh --all --namespace .work/tmp/run1               # from Git chec
 | usr runtime XSH | usr runs its own pinned runtime `5490e600653dcc7ff29de5d278e29ed51073e8ac` (`usr/bootstrap/xsh-runtime.lock`): x86_64-linux-musl digest `29f485292fca0027849ba3aa24d483640c24e86cdc0addf8615c1742e8c7d888`, darwin-arm64 `64a277b8b14d560ed4d0856e133bc301473e05cefa9fd6c0d1e0c99507d2a896`, aarch64-linux-musl `f5078fac8cb23afba9dc453ddc77bef3b463e0a7a53e11c3c7b7c4d174018863`. The lab seeds `cache/usr-xsh/<digest>` from `~/.cache/usr-xsh` (or copies the running xsh when its sha256 matches), requires it (`cache_seeded=true` in the evidence) and records the digest as `usr_xsh`; it must be present before the run (for example from a usr `dev/acquire` or `sh sync`). |
 | xfx | `ecbd186d4744baf7c41ac82f1482907071f65b92` (the tree of the common 52c07fac pin; xfx `main` moved on afterwards); artifact built by `dev/artifact.xsh` with the 52c07fac xsh |
 | xfx artifact | linux-x64 `3c4c7497ceee75e70de628416abda64290f486272ff97ca1bdc29fc591f3f4d6` (10,572,928 B); darwin-arm64 `fac287f1fea0c8f2cd4cd8bc5eaea0d1adbf7f34814abe935de9e2cf765727dc` (7,972,112 B) |
-| xd | `917d9ce68f504e288c02d12409c212d508920516` (`feat/d6-pilot`, main `eb10324` merged); `dev/pilot.xsh`, `fixtures/pilot.xsh` and this page are its additions |
+| xd | `feat/d6-pilot` head (PR #16; main `eb10324` merged); `dev/pilot.xsh`, `fixtures/pilot.xsh` and this page are its additions |
 | FX (incumbent) | 0.0.21; linux-x64 `689b2a5a3158c272019575c345a5735f172e3e1e64352b5a851f5d6abed30845`, darwin-arm64 `dd461d7fc59a1bb9c5ce2be2c2da88ded36b106a4bdcb491d6a39305dfb67597` |
 | XMCP modules | `5a3a2660d4c753d26903ddb1c12cc4170b0d530cb4f9765d1a3038bac010daeb` (checked before artifact build) |
 
@@ -47,7 +47,7 @@ installed FX binary's sha256 equals the 0.0.21 pin for the host.
 
 ## Scenarios and results (threadripper, 63.2 s total, admission=real)
 
-Each scenario asserts its counters (`pilot.same`/`pilot.expect`), including the owner generation jumps in `coordinator_kill`, the incumbent resume ending `succeeded` in the same native session and the pilot resume ending `failed` with a `protocol` error after `xfx acp` is SIGKILLed, and zero accepted stale or duplicate effects. A captain rerun of the same head on threadripper passed 7/7 in 59.4 s with `admission=real`.
+Each scenario asserts its counters (`pilot.same`/`pilot.expect`), including the owner generation jumps in `coordinator_kill`, the incumbent resume ending `succeeded` in the same native session and the pilot resume ending `failed` with a `protocol` error after `xfx acp` is SIGKILLed, and zero accepted stale or duplicate effects. A captain rerun on threadripper at the branch head (with the review fixes: counter asserts and lab cleanup) passed 7/7 with `code=0`, `admission=real` and `usr_xsh=29f48529...`; the pre-review head `c29bd49` also ran 7/7 in 59.4 s.
 
 | Scenario | Pilot counters | Incumbent counters |
 | --- | --- | --- |
