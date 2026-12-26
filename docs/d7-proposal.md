@@ -9,8 +9,9 @@ Tier 2 substrate; usr owns admission, claims, leases and policy; xfx owns the ag
 1. **usr** lands its default-off, opt-in `xfx-worker` route (usr XR-7): the real `xfx acp` artifact is
    admitted, claimed, leased and sandboxed through the existing usr supervisor and its ACP contract, with
    the typed `session.observe/v1` view reading `xfx observe --json` (which embeds `xd.xsh observe`).
-2. **xd** gains its canonical store defaults: `~/.local/state/xd/interactive.sqlite` and
-   `fleet.sqlite`, `XD_STATE_HOME` reserved, copy-on-first-use adoption that never destroys a legacy store.
+2. **xd** already has its canonical store defaults (landed in #12): `~/.local/state/xd/interactive.sqlite`
+   and `fleet.sqlite`, `XD_STATE_HOME` reserved, copy-on-first-use adoption that never destroys a legacy
+   store; adoption is what an integrating application calls when it switches to them.
 3. **A bounded opt-in pilot** (the next step after this proposal) then runs the durable xd owner beside the
    existing coordinator for one or two lanes, with rollback intact, before any default changes.
 4. **Not proposed now**: replacing FX, Pi or Codex, changing any default route, deploying D6's lab-only
@@ -23,9 +24,9 @@ Tier 2 substrate; usr owns admission, claims, leases and policy; xfx owns the ag
 | xd | main `eb10324a59bbf181575158c1555092b06ed41222` before D6; D6 merged as `1e3c227d729495fd143a57bfe0fa40b8f7e3cb8c` (`dev/pilot.xsh`, `fixtures/pilot.xsh`, `docs/d6-pilot.md`, `docs/qualification.md`, README line) |
 | xd qualification corpus | 155 frozen cases (`conformance/cases.json`, D1/D2/D3), 81 controls (`conformance/controls.json`), 25 invariant laws (`fixtures/invariants.xsh`), `dev/verify.xsh` 155 native |
 | XSH / XSHT | `release-52c07face589edfd1638557c3671e714f11185bc` in both `xd/sources.lock.json` and `xfx/sources.lock.json` |
-| xfx | main `9a4762958c989153ba26f0948c582c02b9c9981b` (usage alignment `8639817`); D4 optional driver at `583f2ec4fb35fafbfdf0638d15c5aef38a1be0b1` (PR #2 merged `e65d1ca`) and provider-identity follow-up `20a1eda95b55d116b3af8478a28e2588b6198f59` (PR #3 merged `ad3d417`) |
+| xfx | main at drafting `9a4762958c989153ba26f0948c582c02b9c9981b` (usage alignment `8639817`), later `2a2e8e12d46726489853f3e22a82fbeabee630d4` (X6 ChatGPT subscription route); D4 optional driver at `583f2ec4fb35fafbfdf0638d15c5aef38a1be0b1` (PR #2 merged `e65d1ca`) and provider-identity follow-up `20a1eda95b55d116b3af8478a28e2588b6198f59` (PR #3 merged `ad3d417`) |
 | xfx artifact (D6) | built from `ecbd186d4744baf7c41ac82f1482907071f65b92` (tree of the common pin); linux-x64 `3c4c7497ceee75e70de628416abda64290f486272ff97ca1bdc29fc591f3f4d6` (10,572,928 B), darwin-arm64 `fac287f1fea0c8f2cd4cd8bc5eaea0d1adbf7f34814abe935de9e2cf765727dc` (7,972,112 B) |
-| usr | D6 ran `1ec3e4215d4f5e2a60fc29f5590baead0e47f243` (frozen in usr PR joshuarli/usr#383 `docs/verification/xd-d6-usr-evidence-2026-12-26.md`, merged; usr main `49a07a527529cf97ed4a6729a197b8930b6d9846`); usr's own worker runtime XSH `5490e600653dcc7ff29de5d278e29ed51073e8ac` (x86_64 linux digest `29f485292fca0027849ba3aa24d483640c24e86cdc0addf8615c1742e8c7d888`; recorded as `usr_xsh` in D6 evidence) |
+| usr | D6 ran `1ec3e4215d4f5e2a60fc29f5590baead0e47f243` (frozen in usr PR joshuarli/usr#383 `docs/verification/xd-d6-usr-evidence-2026-12-26.md`, merged; usr main at drafting `49a07a527529cf97ed4a6729a197b8930b6d9846`, then `de248f24979f5d096466c23af217b0051ff6e46f`); usr's own worker runtime XSH `5490e600653dcc7ff29de5d278e29ed51073e8ac` (x86_64 linux digest `29f485292fca0027849ba3aa24d483640c24e86cdc0addf8615c1742e8c7d888`; recorded as `usr_xsh` in D6 evidence) |
 | FX incumbent | 0.0.21; linux-x64 `689b2a5a3158c272019575c345a5735f172e3e1e64352b5a851f5d6abed30845`, darwin-arm64 `dd461d7fc59a1bb9c5ce2be2c2da88ded36b106a4bdcb491d6a39305dfb67597` |
 | Hosts | threadripper (x86_64 Alpine, 32 cores, 60 GiB) and this macOS arm64 host |
 
@@ -53,16 +54,19 @@ receipts and opaque provider `request_id`/`cache_epoch` (no prompts, system mess
 or credentials in xd).
 
 **D5 fleet shadow.** `dev/shadow.xsh` replays a sanitized real `worker-bridge` trace (167 lines from usr
-`01c0093c`) and a hand-written protocol trace: 10 shadows, 2 traces, 544 decisions (201 with expected
-receipts), 745 matched checks, 314 duplicate deliveries answered without a second effect, 21 unknown/stale
-events answered, 0 mismatches; nothing
-dispatches or touches production state (PR #9).
+`01c0093c`) and a hand-written protocol trace: 10 shadows, 2 traces, 544 decisions (201 expect-field
+assertions), 745 matched checks, 314 duplicate deliveries answered without a second effect, 21
+unknown/stale events answered, 0 mismatches; nothing dispatches or touches production state (PR #9).
+Caveat: the comparison is against the incumbent rules transcribed into `fixtures/fleet.xsh` at usr
+`01c0093c`, not executed usr code, and there is no live fleet tap; the real records carry no command
+journals or admission order, so those parts rest on the hand-written protocol trace.
 
 **D6 controlled fleet pilot (threadripper, real `agent-admit` cgroup admission).** `dev/pilot.xsh`
 exercises the real usr admission, lease, owner endpoint, handoff and shell_guard code and the released FX
 0.0.21 incumbent against the same usr path launching the real `xfx acp` artifact, plus the separate
-durable xd owner through xfx's `xd_driver`. Seven scenarios pass 7/7 in 59.4–63.2 s (worker run 63.2 s,
-captain reruns 59.4 s and after the review fixes):
+durable xd owner through xfx's `xd_driver`. Seven scenarios pass 7/7 with exit 0 in 59.4–63.2 s wall on
+threadripper (recorded runs: the implementer run at the reviewed head 63.2 s; a captain run 59.4 s; the
+captain reruns at `98f3cc0` and `842321f` passed 7/7 without recording wall time):
 
 - `baseline`: both sides succeed, claim met, one admission, lease released, `xfx acp` step budget 20.
 - `coordinator_kill`: SIGKILL xd owner mid provider request, generation asserted 1→2→3, unknown 1 resolved
@@ -88,26 +92,51 @@ the review thread and evidence hash are added below.
 
 ## Measurements (`dev/bench.xsh`, one store, host load noted)
 
+Each row is one `xsh dev/bench.xsh` run (one store, `COMMITS=500`, `WAKES=30`, `DORMANT=10000`). Latencies
+in the raw JSON are microseconds; single-sample fields (`dormant*`) are one measurement, not percentiles.
+Commands (from an xd checkout with the pinned 52c07fac pair: `eval "PATH=$(dev/acquire):$PATH"`):
+
+```sh
+# threadripper x86_64 (load average ~700 during the run)
+ssh threadripper 'cd ~/tmp/xd && eval "PATH=$(dev/acquire):$PATH" && xsh dev/bench.xsh'
+# macOS arm64 (load average ~69 during the run)
+xsh dev/bench.xsh
+```
+
+Raw output, threadripper x86_64 (`uptime` load ~700):
+
+```json
+{"disk_bytes_each_step":16449,"dormant":10000,"dormant_bytes":1519616,"dormant_cpu_each_10s":4585,"dormant_next":147,"dormant_recovery":52915,"dormant_rss_bytes":37466112,"log_bytes_each_step":12360,"log_bytes_peak":6192392,"signal_to_wake":{"each_second":5,"p50":43461,"p95":875525,"p99":1286668},"step":{"each_second":344,"p50":1416,"p95":1903,"p99":22148},"submit":{"each_second":775,"p50":1169,"p95":1708,"p99":3526}}
+```
+
+Raw output, macOS arm64 (load ~69):
+
+```json
+{"disk_bytes_each_step":null,"dormant":10000,"dormant_bytes":1519616,"dormant_cpu_each_10s":890,"dormant_next":61,"dormant_recovery":35445,"dormant_rss_bytes":24936448,"log_bytes_each_step":12360,"log_bytes_peak":6192392,"signal_to_wake":{"each_second":62,"p50":14300,"p95":25846,"p99":27510},"step":{"each_second":147,"p50":5451,"p95":11788,"p99":31578},"submit":{"each_second":177,"p50":4529,"p95":11402,"p99":24371}}
+```
+
 | Measure | threadripper x86_64 (load ~700 during run) | macOS arm64 (load ~69) |
 | --- | --- | --- |
 | submit p50 / p95 | 1.17 ms / 1.71 ms | 4.53 ms / 11.4 ms |
 | step (commit) p50 / p95 | 1.42 ms / 1.90 ms | 5.45 ms / 11.8 ms |
 | signal-to-wake p50 / p95 | 43.5 ms / 876 ms | 14.3 ms / 25.8 ms |
 | log bytes per step | 12,360 | 12,360 |
-| disk bytes per step | 16,449 | n/a (not counted on macOS) |
-| dormant store size | 1.52 MB | 1.52 MB |
-| dormant RSS | 37.5 MB | 24.9 MB |
-| dormant idle CPU per 10 s | 4.6 ms | 0.9 ms |
-| dormant recovery | 52.9 ms | 35.4 ms |
+| disk bytes per step (one sample) | 16,449 | n/a (not counted on macOS) |
+| dormant store size (one sample) | 1.52 MB | 1.52 MB |
+| dormant RSS (one sample) | 37.5 MB | 24.9 MB |
+| dormant idle CPU per 10 s (one sample) | 4.6 ms | 0.9 ms |
+| dormant recovery (one sample) | 52.9 ms | 35.4 ms |
 
 Host load dominates the threadripper latency numbers; they are reported with conditions, not as targets.
 Coordination tokens: the D4 parity fixture shows the same inputs/outputs for the ephemeral and durable
 modes (0 added model tokens); D6's recovered turn equals the calm outcome including usage, and a provider
 request already in flight when the owner was killed is re-issued and counted (2 requests vs 1) — never
-silently. Duplicate dispatch: 0 accepted duplicate effects across D4/D5/D6. Parked tasks make no model
-calls (dormant idle CPU above). Not measured: a head-to-head incumbent-vs-candidate CPU/RSS/token sample
-on a production-like fleet (bench measures the xd store only; D6 records counters, not paired resource
-samples); per-scenario recovery wall times inside D6. Both are pre-adoption conditions.
+silently. Duplicate dispatch: D5's duplicate mode and D6's `duplicate_result` scenario accept 0 duplicate
+effects (D4's 28 scenarios do not inject duplicate dispatch; its `repeat_call_*` scenarios are calls
+across turns). Parked tasks make no model calls (dormant idle CPU above). Not measured: a head-to-head
+incumbent-vs-candidate CPU/RSS/token sample on a production-like fleet (bench measures the xd store only;
+D6 records counters, not paired resource samples); per-scenario recovery wall times inside D6. Both are
+pre-adoption conditions.
 
 ## Rollback and migration
 
@@ -138,6 +167,10 @@ samples); per-scenario recovery wall times inside D6. Both are pre-adoption cond
    usage alignment). Rebuild the artifact from final xfx main before adoption.
 8. Two XSH runtime pins remain in the worker path: xd and xfx share 52c07fac, usr's worker runtime stays
    at 5490e600 until usr bumps it.
+9. Rollback is argued, not drilled: no default changed and the stores are disposable, but the opt-in route
+   and a switch back from it have not been exercised end to end (the route itself is not landed in usr).
+   An executed rollback drill is a pre-adoption condition; migration is covered by the backup/adoption and
+   schema frozen cases.
 
 ## Recommendation
 
@@ -151,5 +184,8 @@ Proceed in stages, each opt-in and reversible; nothing here flips a default:
 
 ## Independent verification
 
-The read-only River DeepSeek review of this document on the exact head is recorded in the PR and in
-`docs/roadmap.md` when it lands.
+Read-only River DeepSeek review of this document on its exact head (thread `c10d8378-ddce-4169-8d9d-3c01fca2b708`,
+base `1e3c227`): the first round returned CHANGES for nine items, all folded in before landing (raw
+`dev/bench.xsh` JSON and labels, the XDG defaults marked as already landed, the D5 expect-assertion label
+and caveat, the duplicate-dispatch scope, current mains, per-head timings, the rollback-drill risk, and
+this record). The approving delta review of the final head is in PR #17.
