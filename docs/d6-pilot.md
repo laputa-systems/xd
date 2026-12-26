@@ -105,7 +105,8 @@ worker_control.xsh, worker_launch.xsh): same preconditions as `resume` (settled,
 interrupted, attempt limit + extensions respected, incumbent route enabled, pinned and available), then
 `attempts + 1`, a `route_switches` record `{from, to, previous_native, at}` (`previous_native` is the prior
 run's native session id read from its `native.json`; when a failed naive attempt has moved the session
-record to its own run, the hook reads the session's native record in the same bridge directory), and
+record to its own run (which has no native record), the hook takes the `native.json` whose sibling job
+record shares the prior job's `fxHome`, which identifies the pilot run and not the rollback run), and
 `worker_launch.refresh`: it writes the
 moving transition, spawns the incumbent target with the usual prompt plus the rollback lead and the
 feedback with NO native token (a fresh upstream session), saves the new process run, and restores the

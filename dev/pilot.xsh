@@ -541,16 +541,21 @@ export proc rollback(given: Str, id: Str, feedback: Str, effect: worker_session.
       prior_native = records.text(records.object(native) ?? {}, "session_id") ?? ""
     }
     if prior_native == "" {
-      if let Ok(entries) = fs.children(fp"{prior_output}".parent()) {
-        for entry in entries {
-          continue unless entry.name.ends_with(".native.json")
-          let shown = entry.path.display()
-          let job_path = fp"{shown[0..shown.byte_len() - 12]}.job.json"
-          guard let job_record = records.object(records.read(job_path) ?? null) else { continue }
-          continue unless records.text(job_record, "cwd") == session.cwd
-          if let Ok(native) = records.read(entry.path) {
-            let found = records.text(records.object(native) ?? {}, "session_id") ?? ""
-            if found != "" { prior_native = found }
+      let prior_job = records.object(records.read(fp"{prior_output}.job.json") ?? null) ?? {}
+      let prior_home = records.text(prior_job, "fxHome") ?? ""
+      if prior_home != "" {
+        if let Ok(entries) = fs.children(fp"{prior_output}".parent()) {
+          for entry in entries {
+            continue when prior_native != ""
+            continue unless entry.name.ends_with(".native.json")
+            let shown = entry.path.display()
+            let job_path = fp"{shown[0..shown.byte_len() - 12]}.job.json"
+            guard let job_record = records.object(records.read(job_path) ?? null) else { continue }
+            continue unless records.text(job_record, "fxHome") == prior_home
+            if let Ok(native) = records.read(entry.path) {
+              let found = records.text(records.object(native) ?? {}, "session_id") ?? ""
+              if found != "" { prior_native = found }
+            }
           }
         }
       }
