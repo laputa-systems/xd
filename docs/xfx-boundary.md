@@ -139,8 +139,8 @@ D5 waits for a qualified D4 and Gate U.
 D4 landed in XFX as `integrations/xd/src/xd_driver.xsh` (contract: xfx `docs/d4-xd-driver.md`); xd
 exports no driver command and has no daemon or server. `xd.xsh` stays inspect and steer only: `list`,
 `show`, `unresolved`, `submit`, `signal`, `cancel`, `resolve`, `prune`, `check`, `backup`, `observe`,
-`path` and `adopt`. Every `xd.xsh` store command enters the store's gate as a visitor and takes no
-ownership; the one owner is the process that calls `runtime.open`. A coordinator that runs a durable
+`path` and `adopt`. Every `xd.xsh` store command takes no ownership: `observe` connects read-only and
+the rest enter the store's gate as visitors; the one owner is the process that calls `runtime.open`. A coordinator that runs a durable
 turn owns the lane, admission, claims, leases, session record, receipts and sandbox; it launches one
 short XSH owner process per drive call.
 
@@ -155,7 +155,8 @@ to its `OUT` file (its `probe` mode is a separate crash probe). Each call:
    `xd_driver.turn_input(session, prompt, home, config)` (it creates or validates the XFX checkpoint
    under `home`) and admit `model.Child(name: "turn", kind: xd_driver.KIND, version: xd_driver.VERSION,
    input)` once with `xdrt.submit(owner.db, root, time.now())`. `config` is a `step.Config` from
-   `step.config_of(ask, session, workspace, schemas)` with `identity.Ask` as in `fixtures/pilot.xsh`.
+   `step.config_of(ask, session, workspace, schemas, system)` (five arguments on current xfx `main`;
+   the fixture's four-argument call matches the D4 pin) with `identity.Ask` as in `fixtures/pilot.xsh`.
 3. `cd workspace { xd_driver.drive(owner, "turn", options) }` returns a `Report` with `status`
    (`done`, `crashed` or `idle`), `point`, `outcome`, `verdict` and `due`. The generation is
    `owner.generation`, read before `xdrt.close(owner)` (the fixture's `Ran` adds it). Set
