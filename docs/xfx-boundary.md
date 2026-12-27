@@ -133,3 +133,50 @@ transcript and the checkpoint.
 xd does not learn agent concepts, and XFX does not gain a scheduler, database or storage format. usr
 keeps fleet admission, claims, leases, routing, supervision and policy. No D4 code runs before Gate X;
 D5 waits for a qualified D4 and Gate U.
+
+## Calling the durable driver from a coordinator
+
+D4 landed in XFX as `integrations/xd/src/xd_driver.xsh` (contract: xfx `docs/d4-xd-driver.md`); xd
+exports no driver command and has no daemon or server. `xd.xsh` stays inspect and steer only: `list`,
+`show`, `unresolved`, `submit`, `signal`, `cancel`, `resolve`, `prune`, `check`, `backup`, `observe`,
+`path` and `adopt`. Every `xd.xsh` store command takes no ownership: `observe` connects read-only and
+the rest enter the store's gate as visitors; the one owner is the process that calls `runtime.open`. A coordinator that runs a durable
+turn owns the lane, admission, claims, leases, session record, receipts and sandbox; it launches one
+short XSH owner process per drive call.
+
+The reference owner program is `OWNER_SCRIPT` in `fixtures/pilot.xsh`, written out as `owner.xsh` by
+`dev/pilot.xsh`. It is a fixture to copy, not a module to import. Its `run` mode, one call per drive,
+opens the store, admits the root `turn` task once if it is absent, drives it and writes one JSON line
+to its `OUT` file (its `probe` mode is a separate crash probe). Each call:
+
+1. `xdrt.open(store, xd_driver.kinds())?` takes the store's single-owner lock for the process and
+   records `owner.generation`.
+2. If `xdrt.inspect(owner.db, "turn")?` is null, build the input with
+   `xd_driver.turn_input(session, prompt, home, config)` (it creates or validates the XFX checkpoint
+   under `home`) and admit `model.Child(name: "turn", kind: xd_driver.KIND, version: xd_driver.VERSION,
+   input)` once with `xdrt.submit(owner.db, root, time.now())`. `config` is a `step.Config` from
+   `step.config_of(ask, session, workspace, schemas, system)` (five arguments on current xfx `main`;
+   the fixture's four-argument call matches the D4 pin) with `identity.Ask` as in `fixtures/pilot.xsh`.
+3. `cd workspace { xd_driver.drive(owner, "turn", options) }` returns a `Report` with `status`
+   (`done`, `crashed` or `idle`), `point`, `outcome`, `verdict` and `due`. The generation is
+   `owner.generation`, read before `xdrt.close(owner)` (the fixture's `Ran` adds it). Set
+   `Options.store_path` to the same store path so the driver listens on the store's gate; with
+   `stop_on_idle: true` an idle turn returns an `Idle` report, and with `false` the owner keeps
+   waiting on its gate or until `due` (it returns `Idle` only with no gate and no `due`).
+4. `xdrt.close(owner)` releases the owner, and the program writes the report as one JSON line.
+
+The runtime takes an explicit store path; the CLI additionally resolves the canonical names
+`interactive` and `fleet` under the state home: `XD_STATE_HOME` when non-empty, else
+`XDG_STATE_HOME/xd` when non-empty, else `~/.local/state/xd`, failing when all three are unset or
+empty. Stores are mode 0600; the directory is created mode 0700 by `xd.state.adopt` when missing
+(see [State home](design.md#state-home)). xd never reads `XFX_STATE_HOME`. With `store_path` set an
+idle owner parks on the store's gate (`STORE.gate` and `STORE.wake` beside the store), and another
+process steers or observes it without ownership through `xd.xsh show`, `unresolved`, `observe STORE
+--jsonl`, `signal`, `cancel`, `resolve`, `submit`, `list`, `prune`, `backup` and `check`. A permission
+answer is a signal under `xd_driver.permission_key(session, request_id)` whose value is the JSON
+string `"allow"`, `"deny"`, `"stop"` or `"cancel"`; any other value denies.
+
+xd holds no session files and migrates none: XFX's canonical XDG session layout and its
+copy-on-first-use rule (`docs/session-observation.md`) are XFX and usr adoption work. xd's own
+copy-on-first-use boundary for its two stores is `xd.state.adopt` and `xd.xsh adopt NAME LEGACY`
+([State home](design.md#state-home)).
