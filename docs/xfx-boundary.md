@@ -133,3 +133,39 @@ transcript and the checkpoint.
 xd does not learn agent concepts, and XFX does not gain a scheduler, database or storage format. usr
 keeps fleet admission, claims, leases, routing, supervision and policy. No D4 code runs before Gate X;
 D5 waits for a qualified D4 and Gate U.
+
+## Calling the durable driver from a coordinator
+
+D4 landed in XFX as `integrations/xd/src/xd_driver.xsh` (contract: xfx `docs/d4-xd-driver.md`); xd
+exports no driver command and has no daemon or server. `xd.xsh` stays inspect and steer only: `list`,
+`show`, `unresolved`, `submit`, `signal`, `cancel`, `resolve`, `prune`, `check`, `backup`, `observe`,
+`path` and `adopt`. A coordinator that runs a durable turn owns the lane, admission, claims, leases,
+session record, receipts and sandbox; it launches one short XSH owner process per drive call.
+
+The reference owner program is `OWNER_SCRIPT` in `fixtures/pilot.xsh`, written out as `owner.xsh` by
+`dev/pilot.xsh`. It is a fixture to copy, not a module to import. Each call opens the store, admits the
+root `turn` task once if it is absent, drives it and prints one JSON line:
+
+1. `xdrt.open(store, xd_driver.kinds())?` takes the store's single-owner lock for the process.
+2. If `xdrt.inspect(owner.db, "turn")?` is null, build the input with
+   `xd_driver.turn_input(session, prompt, home, config)` and admit
+   `model.Child(name: "turn", kind: xd_driver.KIND, version: xd_driver.VERSION, input)` once with
+   `xdrt.submit(owner.db, root, time.now())`.
+3. `cd workspace { xd_driver.drive(owner, "turn", options) }` returns a `Report` with `status`
+   (`done`, `crashed` or `idle`), `verdict`, `outcome`, `due` and `generation`. `options().store_path`
+   is the store path; `stop_on_idle: true` drives until idle or finished and `false` exits when nothing
+   is runnable.
+4. `xdrt.close(owner)` releases the owner, and the program prints the report as one JSON line.
+
+The store is always an explicit path. The canonical defaults are `xd.state` names (`interactive`,
+`fleet`) under the state home: `XD_STATE_HOME` when non-empty, else `XDG_STATE_HOME/xd`, else
+`~/.local/state/xd`; stores are mode 0600 and the directory 0700 (see [State home](design.md#state-home)).
+xd never reads `XFX_STATE_HOME`. With `store_path` set, an idle owner parks on the store's gate
+(`STORE.gate` and `STORE.wake` beside the store); another process steers or observes without ownership
+through `xd.xsh show`, `unresolved`, `observe --jsonl`, `signal`, `cancel` and `resolve`. A permission
+answer is a signal under `xd_driver.permission_key(session, request_id)`.
+
+xd holds no session files and migrates none: XFX's canonical XDG session layout and its
+copy-on-first-use rule (`docs/session-observation.md`) are XFX and usr adoption work. xd's own
+copy-on-first-use boundary for its two stores is `xd.state.adopt` and `xd.xsh adopt NAME LEGACY`
+([State home](design.md#state-home)).
