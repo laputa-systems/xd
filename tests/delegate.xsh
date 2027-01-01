@@ -503,16 +503,15 @@ use xd.runtime
 
 let store = fp"{args[0]}"
 let name = args[1]
-let door = fp"{args[2]}"
 let owner = runtime.open(store, delegate.kinds())?
-let _ = delegate.drive(owner, name, delegate.Options(stop_on_idle: false, store_path: door))?
+let _ = delegate.drive(owner, name, delegate.Options(stop_on_idle: false, store_path: store))?
 runtime.close(owner)?
 """)
   let setup = runtime.open(path, delegate.kinds())?
   let lease = hold(setup, "/work/tree-o", "h1")?
   runtime.close(setup)
   let xsh = ctx.xsh_bin
-  let argv = [xsh.display(), script.display(), "--", path.display(), lease, (dir / "gate").display()]
+  let argv = [xsh.display(), script.display(), "--", path.display(), lease]
   let plan = process.command_argv(xsh, argv, cwd: fs.cwd()?, env: {XSH_MODULE_PATH: fs.cwd()?.display()})
   let owner_proc = spawn plan?
   # Wait until the owner has taken the lane and parked on its gate.
@@ -564,7 +563,8 @@ runtime.close(owner)?
   }
   assert live_start == (seen_start ?? 0), "the recorded worker is not the running process"
   process.kill(owner_proc.pid, "KILL")
-  let _ = wait owner_proc
+  let ended = wait owner_proc?
+  assert ended.signaled(), f"the owner was not killed by the signal: exit {ended.shell_code()?}"
   assert !gone(pid)?, "the worker died with its owner"
   let again = runtime.open(path, delegate.kinds())?
   let report = idle(again, worker_id)?
