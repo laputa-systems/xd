@@ -63,14 +63,29 @@ What stays out of xd: policy declarations and route tables (usr), permission rul
 decisions, prompts, steering, questions and provider routing (XFX), cgroup manipulation (the owner
 program on the host). xd records their outcome; it does not decide them.
 
-## Open questions for the usr captain
+## Confirmed with the usr captain (2027-01-01, draft BR items, not yet frozen)
 
-- The exact BR-01… item text and acceptance before the corpus freezes, and which of the listed modules
-  are required XD deliverables versus code that disappears with the Pi/Codex/FX retirement.
-- Whether the usr adapter calls XD's lease/supervision records itself (like `xd-run`/`xd-drive` today)
-  or only XFX does after the delegation engine lands.
-- Whether the existing `subagent-bridge xd-run` / `xd-drive` entrypoint stays as the compatibility
-  surface through the transition.
+- **BR-02 Durable worktree lease (`xd.lease`)**: one holder at a time per worktree; the lease outlives
+  the holder process (a killed worker's lease is recovered by explicit commit, not by timeouts alone);
+  lease state changes only by explicit commit; release on session settle; concurrent contenders are
+  refused. Incumbent: `worktree_lease.xsh` and `session_settle.xsh`.
+- **BR-03 Detached worker supervision and durable recovery (`xd.worker`)**: launch as a `Once` effect
+  reconciled by process identity (never double-spawn), stop as compensation, exit status, resources and
+  log offsets committed as observations, polling expressed as a deadline; a worker survives parent loss
+  and is observed and recovered from the store alone. Incumbent: `process_supervisor.xsh`,
+  `fx_supervision.xsh`, `process_table.xsh`, `process_tree.xsh`, `worker_launch.xsh`, `worker_log.xsh`,
+  `worker_resources.xsh`.
+- **BR-04 Lane admission in one transaction (`xd.lane`)**: the scope check result (base revision,
+  writable paths, branch) plus lane and lease committed together or not at all; a refused scope creates
+  nothing. Incumbent: `worker_start.xsh`, `scope_check.xsh`, `lane_git.xsh` (admission half).
+
+Callers: the thin usr adapter, and XFX once its native async delegation engine lands, call the XD kinds
+directly; no separate bridge execution engine. `subagent-bridge xd-run` / `xd-drive` stay the
+compatibility surface through the transition. Guards are pure decisions (no XD item) and host admission
+stays host-local (BR-14). BR-01 and BR-05…BR-08 are XFX's; BR-09…BR-14 are usr's. The corpus names no
+JSON field for BR-02…BR-04; the acceptance is behavioural, and the kind checkpoints' field names are
+owned here and by the tests. A "live run" in the acceptance means a real short owner process and a
+scripted child process on this host, not a live model provider.
 
 ## Milestones
 
