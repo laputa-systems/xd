@@ -17,6 +17,7 @@ shared hillclimb tools; compare two reports with their `compare.xsh`. A case tha
 | Exploration | `explore_` | Seeded and exhaustive event sequences agree with an independent model after every event, also with overlapping effects and with visitors between a turn and its answer |
 | Consumers | `c_` | A campaign, an agent turn, a coordinator and a provisioning run end the same whichever boundary the owner dies at |
 | Kills | `k_` | The same with real processes and SIGKILL |
+| Delegation | `d_` | Lease claims, takeover, refusals and cancellation; worker launch, launch doubt reconciled by process identity, polling, stop as compensation, identity mismatch never signalling, owner SIGKILL recovery ([delegate](delegate.md)) |
 | Command line | `x_` | The CLI and the example |
 
 After every step of the in-process owner loop, and at explicit points in the hand-driven tests and at recovery in the kill,
@@ -29,8 +30,8 @@ Set `XD_DEPTH=6` to explore all sequences of six events instead of five.
 
 `conformance/controls.json` lists defects. `dev/controls.xsh` puts each into a copy of the runtime and requires a test to
 fail, after showing that the untouched copy passes. It runs `tests/state.xsh`, `tests/events.xsh`, `tests/effects.xsh`,
-`tests/pi.xsh` and the seeded exploration; the command line, consumer, kill and exhaustive tests are not part of that
-suite. A new rule in the runtime needs a control.
+`tests/pi.xsh`, the seeded exploration and `tests/delegate.xsh`; the command line, consumer, kill and exhaustive tests
+are not part of that suite. A new rule in the runtime needs a control.
 
 ## Power loss
 

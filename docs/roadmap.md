@@ -8,6 +8,17 @@ To resume: re-fetch this checkout (`main` `64ead7d`); `eval "PATH=$(dev/acquire)
 
 **Resumed 2027-01-01 (principal, through the Chief of Staff).** The pause is lifted for the XFX + XD adoption campaign: complete production replacement of FX, Pi, Codex and `subagent-bridge` by native XFX + XD, with Claude Code remaining native. G6/G7 are not approved and the owner-gated rows XD-09 (the G6/G7 answer) and XD-06 (one bounded live-provider turn) stay gated. XD's share is the durable state and recovery behind delegation: durable worktree leases that outlive the process, durable worker supervision records (launch, status, log, resources, cancellation), scope and admission records, and the existing XD lane entrypoint; XFX owns steering, questions, cancellation, ownership handoff, provider routing and the delegation engine; usr keeps declarative policy and a thin adapter. The split and the planned XD capability are in [subagent-bridge-split](subagent-bridge-split.md). No production default changed.
 
+**Delegation records (2027-01-01).** The XD share of the `subagent-bridge` replacement landed in `xd/delegate.xsh`
+with [delegate](delegate.md) and `tests/delegate.xsh`: `xd.lease` (BR-02 durable worktree lease and BR-04 lane
+admission in one claim commit: holder, epoch, target, base, writable paths, branch and the scope verdict, or a
+refusal that writes no lane; claims, releases and takeovers as numbered `cmd` signals with the epoch and holder
+checked; a fresh key per command) and `xd.worker` (BR-03: a child of its lease record; launch as a `Once` effect
+whose command line carries the marker the reconcile looks up, so a doubtful launch is never started twice; polling
+as a deadline; stop as the compensating effect that signals only the recorded process identity; exit status from
+the wrapper, log size and RSS as observations; release of the lease when the watched worker ends). 16 new frozen
+cases under D3 (171 total), 16 new controls (97 total), `tests/delegate.xsh` in the control suite. No production
+default changed; no usr or xfx file is touched. Independent review recorded in the pull request.
+
 ## Sequencing and ownership
 
 The owner moved the hard gates from implementation to consumer integration on 2026-12-25:

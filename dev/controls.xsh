@@ -11,7 +11,7 @@ type Control = {name: Str, file: Str, find: Str, replace: Str}
 type Event = {event: Str, case_id: Str? = null, outcome: Str? = null}
 type Verdict = {name: Str, caught: Bool, by: Str}
 
-const SUITE = ["tests/state.xsh", "tests/events.xsh", "tests/effects.xsh", "tests/pi.xsh", "explore_random"]
+const SUITE = ["tests/state.xsh", "tests/events.xsh", "tests/effects.xsh", "tests/pi.xsh", "explore_random", "tests/delegate.xsh"]
 
 proc judge(control: Control, xsht: Path) -> Result[Verdict, Error] {
   let source = fs.cwd()?

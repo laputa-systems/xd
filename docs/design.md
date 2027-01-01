@@ -9,6 +9,7 @@
 | `xd/gate.xsh` | How other processes reach a store and wake its owner |
 | `xd/state.xsh` | Canonical state home, named stores and copy-on-first-use adoption |
 | `xd/observe.xsh` | Read-only task and effect view for session observation |
+| `xd/delegate.xsh` | Durable delegation records over the runtime: worktree leases (`xd.lease`) and worker supervision (`xd.worker`), see [delegate](delegate.md) |
 | `xd.xsh` | JSON command line over the same calls |
 
 The runtime never calls task code. The owner asks `next` what to do, does it outside any transaction, and
