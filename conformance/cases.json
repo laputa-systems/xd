@@ -154,6 +154,7 @@
       "tests/delegate.xsh::d_worker_launches_exits_and_reports_exit_status",
       "tests/delegate.xsh::d_worker_stop_that_never_ran_keeps_the_process_and_reports_it",
       "tests/delegate.xsh::d_worker_unperformed_launch_reconciles_not_applied",
+      "tests/delegate.xsh::d_worker_zombie_counts_as_gone",
       "tests/effects.xsh::f_a_cancellation_in_an_unopened_backup_assumes_nothing",
       "tests/effects.xsh::f_a_cancellation_just_before_the_start_wins",
       "tests/effects.xsh::f_a_cancelled_doubt_is_reconciled_and_not_repeated",

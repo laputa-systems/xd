@@ -265,16 +265,32 @@ test d_malformed_lease_command_is_refused { |ctx|
   let dir = test.temp_dir(ctx)?
   let owner = runtime.open(dir / "badcmd.xd", delegate.kinds())?
   let lease = hold(owner, "/work/tree-m", "h1")?
+  # an unknown kind
   assert delegate.send(owner.db, lease, delegate.LeaseCommand(v: 1, kind: "bogus", body: null), 1001)? == .Delivered
+  let _ = idle(owner, lease)?
+  assert state_of(owner, lease)?.refused == "unknown lease command bogus"
+  # a malformed body for each kind: refused, the record keeps its lane
+  assert delegate.send(owner.db, lease, delegate.LeaseCommand(v: 1, kind: "claim", body: {holder: 1}), 1002)? == .Delivered
+  let _ = idle(owner, lease)?
+  assert state_of(owner, lease)?.refused == "a claim command is malformed"
+  assert delegate.send(owner.db, lease, delegate.LeaseCommand(v: 1, kind: "release", body: {epoch: "two"}), 1003)? == .Delivered
+  let _ = idle(owner, lease)?
+  assert state_of(owner, lease)?.refused == "a release command is malformed"
+  assert delegate.send(owner.db, lease, delegate.LeaseCommand(v: 1, kind: "takeover", body: {epoch: 1}), 1004)? == .Delivered
+  let _ = idle(owner, lease)?
+  assert state_of(owner, lease)?.refused == "a takeover command is malformed"
+  assert delegate.send(owner.db, lease, delegate.LeaseCommand(v: 1, kind: "worker", body: {name: 5}), 1005)? == .Delivered
   let _ = idle(owner, lease)?
   let state = state_of(owner, lease)?
   assert state.state == "held" and state.holder == "h1" and state.epoch == 1
-  assert state.refused == "unknown lease command bogus"
-  assert delegate.send(owner.db, lease, delegate.LeaseCommand(v: 1, kind: "release", body: {epoch: "two"}), 1002)? == .Delivered
+  assert state.refused == "a worker command is malformed"
+  # a signal under the awaited key that is not a command envelope at all
+  let key = delegate.awaiting_key(owner.db, lease)? ?? ""
+  assert runtime.signal(owner.db, lease, key, {nonsense: true}, 1006)? == .Delivered
   let _ = idle(owner, lease)?
-  let again = state_of(owner, lease)?
-  assert again.state == "held" and again.refused == "a release command is malformed"
-  assert send_lease(owner.db, lease, "release", delegate.Release(v: 1, epoch: 1, holder: "h1"), 1003)? == .Delivered
+  let after = state_of(owner, lease)?
+  assert after.state == "held" and after.refused == "the lease command envelope is malformed"
+  assert send_lease(owner.db, lease, "release", delegate.Release(v: 1, epoch: 1, holder: "h1"), 1007)? == .Delivered
   let _ = idle(owner, lease)?
   assert (state_of(owner, lease)?).state == "free", "the record did not recover from a malformed command"
   runtime.close(owner)
@@ -502,8 +518,46 @@ test d_worker_identity_mismatch_never_signals { |ctx|
   let seen = delegate.perform(poll)?
   let observed = if let .Applied(value) = seen { value.require(delegate.PollApplied)? } else { fail "the poll did not apply" }
   assert observed.alive == false
+  # Without a recorded start time the identity is unknown: a poll is rejected and a stop signals nothing.
+  let nameless = runtime.Effect(task: "t", number: 3, key: "k3", operation: "worker.poll", payload: delegate.PollPayload(v: 1, pid:, start: null,
+    log:, exit: f"{log}.exit"), attempt: 1, probe: 0, fence: 1, ticket: 1, note: null)
+  let answered = delegate.perform(nameless)?
+  assert answered is .Rejected(_), "a poll without a recorded start was answered"
+  let blind = runtime.Effect(task: "t", number: 4, key: "k4", operation: "worker.stop", payload: delegate.StopPayload(v: 1, pid:, start: null),
+    attempt: 1, probe: 0, fence: 1, ticket: 1, note: null)
+  let refused = delegate.perform(blind)?
+  assert refused is .Rejected(_), "a stop without a recorded start was answered"
+  assert !gone(pid)?, "a stop without a recorded start signalled a process"
   let _ = process.kill_group(pid, signal: "KILL")
   let _ = process.kill(pid, signal: "KILL")
+}
+
+test d_worker_zombie_counts_as_gone { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let log = (dir / "z.log").display()
+  let plan = process.command_argv("/bin/sh", ["/bin/sh", "-c", "exit 3"])
+  let child = spawn plan?
+  let pid = child.pid
+  var start = null
+  let limit = time.now() + 10000
+  while start == null and time.now() < limit {
+    for row in process.list()? {
+      if row.pid == pid and row.status.starts_with("Z") { start = row.start_time_ms }
+    }
+    if start == null { time.sleep(20ms) }
+  }
+  assert start != null, "the child did not become a zombie"
+  let poll = runtime.Effect(task: "t", number: 1, key: "k", operation: "worker.poll", payload: delegate.PollPayload(v: 1, pid:, start:, log:,
+    exit: f"{log}.exit"), attempt: 1, probe: 0, fence: 1, ticket: 1, note: null)
+  let seen = delegate.perform(poll)?
+  let observed = if let .Applied(value) = seen { value.require(delegate.PollApplied)? } else { fail "the poll did not apply to a zombie" }
+  assert observed.alive == false, "a zombie was reported alive"
+  let stop = runtime.Effect(task: "t", number: 2, key: "k2", operation: "worker.stop", payload: delegate.StopPayload(v: 1, pid:, start:),
+    attempt: 1, probe: 0, fence: 1, ticket: 1, note: null)
+  let stopped = delegate.perform(stop)?
+  let said = if let .Applied(value) = stopped { value.require(delegate.StopApplied)? } else { fail "the stop did not apply to a zombie" }
+  assert said.stopped == false and said.gone == true, "a zombie was signalled or not seen as gone"
+  let _ = wait child
 }
 
 test d_lease_cancel_reaches_its_workers { |ctx|

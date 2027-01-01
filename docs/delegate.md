@@ -43,8 +43,9 @@ Each key carries one command: the checkpoint's `awaiting` number names the key `
 on, and every commit advances it. A command under an earlier key is already consumed (`conflict`). A signal sent
 with `runtime.signal` under a later key is retained by xd, like any signal sent before its wait, and would be
 consumed when the record later awaits that key: use `delegate.send`, which always addresses the awaited key. A
-malformed body or unknown `kind` under the awaited key is refused: the record stays as it was (holder, epoch and
-lane unchanged), records the reason in `refused` and moves on to the next key. Cancelling the lease ends it
+value under the awaited key that is not a `LeaseCommand` envelope at all, a malformed body, or an unknown `kind`
+is refused: the record stays as it was (holder, epoch and lane unchanged), records the reason in `refused` and
+moves on to the next key. Cancelling the lease ends it
 cancelled with `{v: 1, phase: "cancelled", epoch, holder, target, base, branch}` (the lane fields are null when no
 claim was committed); its live workers are cancelled first by the runtime.
 
@@ -90,8 +91,8 @@ identity (`pid`, `start` = the process start time in ms), `log`, `exit` (the exi
    that the process is still there; gone → `Applied` (`gone: true`); a reused pid → `Applied` (`reused: true`).
 
 Identity is `pid` plus the recorded start time in ms from `process.list()`. A missing start time is never a
-wildcard: a poll with no recorded start reports the worker gone, and a stop with no recorded start signals
-nothing (`Rejected`). A zombie or dead entry (`Z`, `X`) counts as gone. `stop` signals the process group and the
+wildcard: a poll with no recorded start is rejected (the worker ends failed with that note), and a stop with no
+recorded start signals nothing (`Rejected`). A zombie or dead entry (`Z`, `X`) counts as gone. `stop` signals the process group and the
 process only when the identity still matches, and reports whether a signal was delivered, whether the process is
 gone, and whether the pid now names another process; a pid reused between the identity check and the signal can
 still be signalled (check-then-signal), as with any pid-based kill.
@@ -139,7 +140,7 @@ runtime.close(owner)
 
 ## Evidence and limits
 
-- Tests: `tests/delegate.xsh` (19 frozen cases in `conformance/cases.json`), checking the runtime's state laws
+- Tests: `tests/delegate.xsh` (20 frozen cases in `conformance/cases.json`), checking the runtime's state laws
   after every drive, with real processes: launch and
   exit status, cancel of a process group, a doubtful launch reconciled to one process, an unperformed launch
   reconciled not applied, a stop that never ran leaving the process and saying so, identity mismatch never

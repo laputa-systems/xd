@@ -154,8 +154,10 @@ export pure lease_step(view: runtime.View, now: Int) -> Result[model.Step, Error
     model.Signalled(key, value) => {
       let state = view.checkpoint.require(LeaseState)?
       return Err(model.XdError.Invalid(f"signal {key} is not the awaited key")) when key != command_key(state.awaiting)
-      let command = value.require(LeaseCommand)?
       let next = state.awaiting + 1
+      let parsed = value.require(LeaseCommand)
+      if let Err(_) = parsed { return Ok(refused_command(state, next, "the lease command envelope is malformed")) }
+      let command = if let Ok(found) = parsed { found } else { fail "unreachable" }
       match command.kind {
         "claim" => {
           if let Ok(claim) = command.body.require(Claim) {
@@ -369,6 +371,9 @@ export proc worker_cancel(view: runtime.View, now: Int) -> Result[model.Step, Er
     let request = model.Request(operation: "worker.stop", payload: stop_payload(state), policy: .Once, attempts: 1, delay: 0)
     return Ok(model.Step(children: [], move: .Perform({...state, phase: "stopping"}, request)))
   }
+  if state.phase == "launching" {
+    return Ok(finished(.Cancelled, {v: 1, phase: "cancelled", note: "the launch was still unsettled; its process, if any, was left to reconcile"}))
+  }
   Ok(finished(.Cancelled, {v: 1, phase: "cancelled", note: "nothing was running"}))
 }
 
@@ -461,7 +466,7 @@ export proc perform(effect: runtime.Effect) -> Result[model.Finding, Error] {
         Same => Ok(.Applied(PollApplied(v: 1, alive: true, exit: null, log_bytes: bytes, rss_bytes: rss_of(payload.pid, payload.start)?, cpu_ms: null)))
         Gone => Ok(.Applied(PollApplied(v: 1, alive: false, exit: exit_of(payload.exit)?, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
         Reused => Ok(.Applied(PollApplied(v: 1, alive: false, exit: null, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
-        Unknown => Ok(.Rejected("this host does not list the recorded process"))
+        Unknown => Ok(.Rejected("the recorded process identity is unknown: no start time or no process table"))
       }
     }
     "worker.stop" => {

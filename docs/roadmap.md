@@ -16,8 +16,8 @@ checked; a fresh key per command) and `xd.worker` (BR-03: a child of its lease r
 whose command line carries the marker the reconcile looks up, so a doubtful launch is never started twice; polling
 as a deadline; stop as the compensating effect that signals only the recorded process identity; exit status from
 the wrapper, log size and RSS as observations; release of the lease when the watched worker ends at the claim's
-epoch; malformed commands refused without losing the record). 19 new frozen
-cases under D3 (174 total), 20 new controls (101 total), `tests/delegate.xsh` in the control suite. No production
+epoch; malformed commands refused without losing the record). 20 new frozen
+cases under D3 (175 total), 26 new controls (107 total), `tests/delegate.xsh` in the control suite. No production
 default changed; no usr or xfx file is touched. Independent review recorded in the pull request.
 
 ## Sequencing and ownership
