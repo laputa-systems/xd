@@ -23,7 +23,7 @@ usr captain on 2027-01-01 (below) and are to freeze with the corpus:
 | usr module | Today | XD durable equivalent |
 | --- | --- | --- |
 | `worktree_lease.xsh` | a directory `.active-worktree-<sha256(cwd)>/owner.json` under the bridge state dir; claim by `mkdir`, release by removal; a crashed worker leaves the lease held | a lease record in the xd store: one holder at a time, the holder and its generation committed, held across the holder's death, changed only by an explicit commit |
-| `worker_start.xsh`, `bridge_access.xsh` | admit a new worker session: switches, route plan, native-parent and delegation refusals, lease claim | admission decisions stay pure over usr's declarations; the admitted holder, target and scope are recorded in the lease record's claim commit, or the claim is refused with nothing committed |
+| `worker_start.xsh`, `bridge_access.xsh` | admit a new worker session: switches, route plan, native-parent and delegation refusals, lease claim | admission decisions stay pure over usr's declarations; the admitted holder, target and scope are recorded in the lease record's claim commit, or the claim is refused and no holder, target or lane is written |
 | `scope_check.xsh`, `lane_git.xsh` | git reads deciding whether a lane stayed on its branch and inside its writable paths | inputs (base, writable paths) in the task input and the check result in the checkpoint, so a restarted driver re-derives instead of remembering |
 | `host_admission.xsh` | cgroup leaf budget for a worker (host-local) | host-local, not durable: the same leaf-per-worker rule stays in the owner program that starts the worker; the leaf name is recorded in the record |
 | `process_supervisor.xsh`, `fx_supervision.xsh`, `process_table.xsh`, `process_tree.xsh` | the detached supervisor (`process_supervisor.xsh`, on `fx_supervision.xsh`'s shared limits and guards; FX workers run under `fx_acp_supervisor.xsh`) watches one worker, bounds its output, records the receipt and stops its process; `process_table.xsh` answers whether recorded processes still run; `process_tree.xsh` ends a process with its descendants | a supervision record task in the xd store: launch is a non-repeatable effect, stops are compensating effects, exit status and resources are committed observations, polling is a deadline; a dead owner is replaced by the next owner and the process is reconciled by identity, never relaunched blindly; ending the tree is part of the stop effect |
@@ -45,7 +45,7 @@ the kinds, admits the root task once, drives it and closes. Two kinds cover BR-0
   root name is the worktree identity (`w_<first 48 hex of sha256(cwd)>`), input `{cwd, holder}`. A `submit`
   only admits the root once per worktree name; the claim itself is the first `Advance` commit, which
   writes the holder, its generation, the target, base revision, writable paths, branch and the scope
-  check result in one transaction, or refuses with nothing committed (a refused scope creates no lane).
+  check result in one transaction, or refuses (a refusal commits its result and no holder, target or lane; a refused scope creates no lane).
   A second holder's claim is refused by the transition while the record is held; release and takeover are
   explicit commits; the holder's death leaves the record held, and the next owner releases or re-attaches
   it by commit, never by deleting a file. A late holder is fenced by the generation.
@@ -75,9 +75,10 @@ program on the host). xd records their outcome; it does not decide them.
   and is observed and recovered from the store alone. Incumbent: `process_supervisor.xsh`,
   `fx_supervision.xsh`, `process_table.xsh`, `process_tree.xsh`, `worker_launch.xsh`, `worker_log.xsh`,
   `worker_resources.xsh`.
-- **BR-04 Lane admission in one transaction (the `xd.lease` claim commit)**: the scope check result (base revision,
-  writable paths, branch) plus lane and lease committed together or not at all; a refused scope creates
-  nothing. Incumbent: `worker_start.xsh`, `scope_check.xsh`, `lane_git.xsh` (admission half).
+- **BR-04 Lane admission in one transaction (the `xd.lease` claim commit)**: the scope check result
+  (base revision, writable paths, branch) plus lane and lease committed together or not at all; a
+  refused scope commits a refusal and no holder, target or lane, so it creates no lane. Incumbent:
+  `worker_start.xsh`, `scope_check.xsh`, `lane_git.xsh` (admission half).
 
 Callers: the thin usr adapter, and XFX once its native async delegation engine lands, call the XD kinds
 directly; no separate bridge execution engine. BR-02 and BR-04 share the `xd.lease` record: the first
