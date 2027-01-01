@@ -78,8 +78,8 @@ export type LeaseState = {
   claimed_at: Int?, refused: Str?,
 }
 
-## A worker's input: the lease it belongs to, its holder, its command, cwd, log file and poll interval.
-export type WorkerInput = {v: Int, lease: Str, holder: Str, argv: List[Str], cwd: Str, log: Str, poll_ms: Int?}
+## A worker's input: the lease it belongs to, its holder and claim epoch, its command, cwd, log file and poll interval.
+export type WorkerInput = {v: Int, lease: Str, holder: Str, epoch: Int, argv: List[Str], cwd: Str, log: Str, poll_ms: Int?}
 
 ## A worker's checkpoint: where it is, the launch identity, the log size and the last resource sample.
 export type WorkerState = {
@@ -133,6 +133,11 @@ pure held_lease(holder: Str, target: Str, base: Str, writable: List[Str], branch
 
 pure refused_by(state: LeaseState, why: Str) -> LeaseState { {...state, refused: why} }
 
+# A malformed command is refused: the record stays as it was, records why and waits for the next command.
+pure refused_command(state: LeaseState, awaiting: Int, why: Str) -> model.Step {
+  park_lease({...refused_by(state, why), awaiting: awaiting})
+}
+
 pure poll_ms_of(given: Int?) -> Int {
   let wanted = given ?? POLL_DEFAULT_MS
   if wanted < POLL_MIN_MS { POLL_MIN_MS } else if wanted > POLL_MAX_MS { POLL_MAX_MS } else { wanted }
@@ -153,36 +158,45 @@ export pure lease_step(view: runtime.View, now: Int) -> Result[model.Step, Error
       let next = state.awaiting + 1
       match command.kind {
         "claim" => {
-          let claim = command.body.require(Claim)?
-          if state.state == "held" {
-            return Ok(park_lease({...refused_by(state, f"the lease is held by {state.holder ?? "another holder"}"), awaiting: next}))
+          if let Ok(claim) = command.body.require(Claim) {
+            if state.state == "held" {
+              return Ok(park_lease({...refused_by(state, f"the lease is held by {state.holder ?? "another holder"}"), awaiting: next}))
+            }
+            if !claim.scope_ok { return Ok(park_lease(free_lease(state.epoch, next, claim.reason ?? "scope refused"))) }
+            return Ok(park_lease(held_lease(claim.holder, claim.target, claim.base, claim.writable, claim.branch, state.epoch + 1, next, now)))
           }
-          if !claim.scope_ok { return Ok(park_lease(free_lease(state.epoch, next, claim.reason ?? "scope refused"))) }
-          Ok(park_lease(held_lease(claim.holder, claim.target, claim.base, claim.writable, claim.branch, state.epoch + 1, next, now)))
+          Ok(refused_command(state, next, "a claim command is malformed"))
         }
         "release" => {
-          let said = command.body.require(Release)?
-          if state.state == "held" and said.epoch == state.epoch and said.holder == (state.holder ?? "") {
-            return Ok(park_lease(free_lease(state.epoch, next, null)))
+          if let Ok(said) = command.body.require(Release) {
+            if state.state == "held" and said.epoch == state.epoch and said.holder == (state.holder ?? "") {
+              return Ok(park_lease(free_lease(state.epoch, next, null)))
+            }
+            return Ok(park_lease({...state, awaiting: next}))
           }
-          Ok(park_lease({...state, awaiting: next}))
+          Ok(refused_command(state, next, "a release command is malformed"))
         }
         "takeover" => {
-          let claim = command.body.require(Takeover)?
-          if state.state != "held" or claim.epoch != state.epoch { return Ok(park_lease({...state, awaiting: next})) }
-          if !claim.scope_ok { return Ok(park_lease({...refused_by(state, claim.reason ?? "scope refused"), awaiting: next})) }
-          Ok(park_lease(held_lease(claim.holder, claim.target, claim.base, claim.writable, claim.branch, state.epoch + 1, next, now)))
+          if let Ok(claim) = command.body.require(Takeover) {
+            if state.state != "held" or claim.epoch != state.epoch { return Ok(park_lease({...state, awaiting: next})) }
+            if !claim.scope_ok { return Ok(park_lease({...refused_by(state, claim.reason ?? "scope refused"), awaiting: next})) }
+            return Ok(park_lease(held_lease(claim.holder, claim.target, claim.base, claim.writable, claim.branch, state.epoch + 1, next, now)))
+          }
+          Ok(refused_command(state, next, "a takeover command is malformed"))
         }
         "worker" => {
-          let request = command.body.require(WorkerRequest)?
-          if state.state != "held" { return Ok(park_lease({...refused_by(state, "no lane is held"), awaiting: next})) }
-          if !model.name_ok(request.name) { return Ok(park_lease({...refused_by(state, "the worker name is not valid"), awaiting: next})) }
-          let poll_ms = poll_ms_of(request.poll_ms)
-          let input_of = WorkerInput(v: 1, lease: view.id, holder: state.holder ?? "", argv: request.argv, cwd: request.cwd, log: request.log, poll_ms:)
-          let child = model.Child(name: request.name, kind: WORKER_KIND, version: VERSION, input: input_of)
-          Ok(model.Step(children: [child], move: .Await({...state, awaiting: next}, [command_key(next)], null)))
+          if let Ok(request) = command.body.require(WorkerRequest) {
+            return Ok(park_lease({...refused_by(state, "no lane is held"), awaiting: next})) when state.state != "held"
+            if !model.name_ok(request.name) { return Ok(park_lease({...refused_by(state, "the worker name is not valid"), awaiting: next})) }
+            let poll_ms = poll_ms_of(request.poll_ms)
+            let input_of = WorkerInput(v: 1, lease: view.id, holder: state.holder ?? "", epoch: state.epoch, argv: request.argv, cwd: request.cwd,
+              log: request.log, poll_ms:)
+            let child = model.Child(name: request.name, kind: WORKER_KIND, version: VERSION, input: input_of)
+            return Ok(model.Step(children: [child], move: .Await({...state, awaiting: next}, [command_key(next)], null)))
+          }
+          Ok(refused_command(state, next, "a worker command is malformed"))
         }
-        else => Err(model.XdError.Invalid(f"unknown lease command {command.kind}"))
+        else => Ok(refused_command(state, next, f"unknown lease command {command.kind}"))
       }
     }
     else => {
@@ -215,7 +229,7 @@ export proc send(db: SqliteDb, task: Str, command: LeaseCommand, now: Int) -> Re
 
 ## Decide the compensating step of a cancelled lease: it ends cancelled and its workers are revoked by the runtime.
 export pure lease_cancel(view: runtime.View) -> Result[model.Step, Error] {
-  var value: Any = {v: 1, phase: "cancelled", epoch: 0, holder: null}
+  var value: Any = {v: 1, phase: "cancelled", epoch: 0, holder: null, target: null, base: null, branch: null}
   if view.checkpoint != null {
     let state = view.checkpoint.require(LeaseState)?
     value = {v: 1, phase: "cancelled", epoch: state.epoch, holder: state.holder, target: state.target, base: state.base, branch: state.branch}
@@ -291,7 +305,7 @@ export proc worker_step(view: runtime.View, now: Int) -> Result[model.Step, Erro
             return Ok(model.Step(children: [], move: .SleepUntil(next, now + state.poll_ms)))
           }
           return Ok(finished(.Completed, {v: 1, phase: "exited", pid: state.pid, start: state.start, exit: seen.exit, log_bytes: seen.log_bytes,
-            rss_bytes: seen.rss_bytes, cpu_ms: seen.cpu_ms}))
+            rss_bytes: state.rss_bytes, cpu_ms: state.cpu_ms}))
         }
         let note = match finding {
           model.Rejected(text) => text
@@ -327,7 +341,8 @@ export proc worker_cancel(view: runtime.View, now: Int) -> Result[model.Step, Er
         model.Doubt(text) => text
         else => "the stop did not settle"
       }
-      return Ok(finished(.Cancelled, {v: 1, phase: "stopped", pid: state.pid, start: state.start, stopped: false, note: note}))
+      return Ok(finished(.Cancelled, {v: 1, phase: "stopped", pid: state.pid, start: state.start, stopped: false, gone: false, reused: false,
+        log_bytes: log_bytes_of(state.log)?, note: note}))
     }
     if state.phase == "checking" {
       if let .Applied(value) = finding {
@@ -357,38 +372,63 @@ export proc worker_cancel(view: runtime.View, now: Int) -> Result[model.Step, Er
   Ok(finished(.Cancelled, {v: 1, phase: "cancelled", note: "nothing was running"}))
 }
 
-proc started_ms(pid: Int) -> Result[Int?, Error] {
-  for row in process.list()? {
-    if row.pid == pid {
-      let ms = row.start_time_ms
-      return Ok(ms)
-    }
+# How a recorded process identity stands now.
+enum Standing: Str { Same = "same", Gone = "gone", Reused = "reused", Unknown = "unknown" }
+
+# Whether this host lists processes at all: process.list() names the running process.
+proc table_ok() -> Result[Bool, Error] {
+  let me = process.current_pid()?
+  if let Ok(rows) = process.list() {
+    for row in rows { return Ok(true) when row.pid == me }
+    Ok(false)
+  } else {
+    Ok(false)
   }
-  Ok(null)
 }
 
-# Whether the listed process is at the recorded identity; a different start time means the pid was reused.
-proc listed(pid: Int, start: Int?) -> Result[Bool, Error] {
-  let wanted = start ?? 0
-  for row in process.list()? {
-    if row.pid == pid {
-      let found = row.start_time_ms
-      return Ok(wanted == 0 or found == wanted)
+pure not_listed(status: Str) -> Bool { status.starts_with("Z") or status.starts_with("X") }
+
+# Compare a recorded `pid` and process start time with the process table. `start` is never a wildcard: without it
+# the identity is unknown. A zombie or dead entry is gone; a different start time means the pid was reused.
+proc standing(pid: Int, start: Int?) -> Result[Standing, Error] {
+  guard table_ok() else { return Ok(.Unknown) }
+  if let Ok(rows) = process.list() {
+    for row in rows {
+      if row.pid == pid {
+        return Ok(.Gone) when not_listed(row.status)
+        return Ok(.Unknown) when start == null
+        return Ok(if row.start_time_ms == start { .Same } else { .Reused })
+      }
     }
+    Ok(.Gone)
+  } else {
+    Ok(.Unknown)
   }
-  Ok(false)
+}
+
+proc start_of(pid: Int) -> Result[Int?, Error] {
+  if let Ok(rows) = process.list() {
+    for row in rows {
+      return Ok(row.start_time_ms) when row.pid == pid and !not_listed(row.status)
+    }
+    Ok(null)
+  } else {
+    Ok(null)
+  }
 }
 
 proc rss_of(pid: Int, start: Int?) -> Result[Int?, Error] {
-  let wanted = start ?? 0
-  for row in process.list()? {
-    if row.pid == pid {
-      let found = row.start_time_ms
-      return Ok(null) when wanted != 0 and found != wanted
-      return Ok(row.rss_bytes)
+  if let Ok(rows) = process.list() {
+    for row in rows {
+      if row.pid == pid and !not_listed(row.status) {
+        return Ok(null) when start == null or row.start_time_ms != start
+        return Ok(row.rss_bytes)
+      }
     }
+    Ok(null)
+  } else {
+    Ok(null)
   }
-  Ok(null)
 }
 
 pure launch_marker(key: Str) -> Str { f"xd-worker:{key}" }
@@ -398,38 +438,49 @@ export proc perform(effect: runtime.Effect) -> Result[model.Finding, Error] {
   match effect.operation {
     "worker.launch" => {
       let payload = effect.payload.require(LaunchPayload)?
+      return Ok(.NotApplied("this host lists no processes")) unless table_ok()
       var argv = ["/bin/sh", "-c", WRAPPER, launch_marker(effect.key)]
       argv += payload.argv
       let plan = process.command_argv("/bin/sh", argv, cwd: fp"{payload.cwd}", env: {XD_WORKER_EXIT: payload.exit},
         stdout: fp"{payload.log}", stderr: fp"{payload.log}", detach: true, new_session: true)
       if let Ok(child) = process.spawn(plan) {
         let pid = child.pid
-        let start = started_ms(pid)?
-        Ok(.Applied(LaunchApplied(v: 1, pid:, start:, exit: if start == null { exit_of(payload.exit)? } else { null })))
-      } else {
-        Ok(.NotApplied("the worker could not start"))
+        let start = start_of(pid)?
+        return Ok(.Applied(LaunchApplied(v: 1, pid:, start:, exit: null))) when start != null
+        let exit = exit_of(payload.exit)?
+        return Ok(.Applied(LaunchApplied(v: 1, pid:, start: null, exit:))) when exit != null
+        # The pid is not listed yet and no exit status is written; a reconcile looks the marker up once more.
+        return Ok(.Doubt("the process identity could not be read"))
       }
+      Ok(.NotApplied("the worker could not start"))
     }
     "worker.poll" => {
       let payload = effect.payload.require(PollPayload)?
-      let alive = listed(payload.pid, payload.start)?
       let bytes = log_bytes_of(payload.log)?
-      if alive {
-        Ok(.Applied(PollApplied(v: 1, alive: true, exit: null, log_bytes: bytes, rss_bytes: rss_of(payload.pid, payload.start)?, cpu_ms: null)))
-      } else {
-        Ok(.Applied(PollApplied(v: 1, alive: false, exit: exit_of(payload.exit)?, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
+      match standing(payload.pid, payload.start)? {
+        Same => Ok(.Applied(PollApplied(v: 1, alive: true, exit: null, log_bytes: bytes, rss_bytes: rss_of(payload.pid, payload.start)?, cpu_ms: null)))
+        Gone => Ok(.Applied(PollApplied(v: 1, alive: false, exit: exit_of(payload.exit)?, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
+        Reused => Ok(.Applied(PollApplied(v: 1, alive: false, exit: null, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
+        Unknown => Ok(.Rejected("this host does not list the recorded process"))
       }
     }
     "worker.stop" => {
       let payload = effect.payload.require(StopPayload)?
-      let alive = listed(payload.pid, payload.start)?
-      if !alive {
-        let ours = started_ms(payload.pid)?
-        return Ok(.Applied(StopApplied(v: 1, stopped: false, gone: ours == null, reused: ours != null)))
+      match standing(payload.pid, payload.start)? {
+        Gone => Ok(.Applied(StopApplied(v: 1, stopped: false, gone: true, reused: false)))
+        Reused => Ok(.Applied(StopApplied(v: 1, stopped: false, gone: false, reused: true)))
+        Unknown => Ok(.Rejected("the recorded process identity is unknown; nothing was signalled"))
+        Same => {
+          let group = process.kill_group(payload.pid, signal: "KILL")
+          let single = process.kill(payload.pid, signal: "KILL")
+          let signalled = group is Ok(_) or single is Ok(_)
+          match standing(payload.pid, payload.start)? {
+            Gone => Ok(.Applied(StopApplied(v: 1, stopped: signalled, gone: true, reused: false)))
+            Reused => Ok(.Applied(StopApplied(v: 1, stopped: signalled, gone: false, reused: true)))
+            else => Ok(.Applied(StopApplied(v: 1, stopped: signalled, gone: false, reused: false)))
+          }
+        }
       }
-      let _ = process.kill_group(payload.pid, signal: "KILL")
-      let _ = process.kill(payload.pid, signal: "KILL")
-      Ok(.Applied(StopApplied(v: 1, stopped: true, gone: false, reused: false)))
     }
     else => Err(model.XdError.Invalid(f"unknown delegate operation {effect.operation}"))
   }
@@ -441,24 +492,30 @@ export proc reconcile(effect: runtime.Effect) -> Result[model.Finding, Error] {
     "worker.launch" => {
       let payload = effect.payload.require(LaunchPayload)?
       let marker = launch_marker(effect.key)
-      for row in process.list()? {
-        let text = row.argv
-        if marker in text {
-          return Ok(.Applied(LaunchApplied(v: 1, pid: row.pid, start: row.start_time_ms, exit: null)))
+      if let Ok(rows) = process.list() {
+        for row in rows {
+          continue when not_listed(row.status)
+          let text = row.argv
+          if marker in text {
+            return Ok(.Applied(LaunchApplied(v: 1, pid: row.pid, start: row.start_time_ms, exit: null)))
+          }
         }
+      } else {
+        return Ok(.Doubt("this host lists no processes"))
       }
       let exit = exit_of(payload.exit)?
       return Ok(.Applied(LaunchApplied(v: 1, pid: 0, start: null, exit:))) when exit != null
+      return Ok(.Doubt("this host lists no processes")) unless table_ok()
       Ok(.NotApplied("no process carries the launch marker"))
     }
     "worker.stop" => {
       let payload = effect.payload.require(StopPayload)?
-      let alive = listed(payload.pid, payload.start)?
-      if !alive {
-        let ours = started_ms(payload.pid)?
-        return Ok(.Applied(StopApplied(v: 1, stopped: false, gone: ours == null, reused: ours != null)))
+      match standing(payload.pid, payload.start)? {
+        Gone => Ok(.Applied(StopApplied(v: 1, stopped: false, gone: true, reused: false)))
+        Reused => Ok(.Applied(StopApplied(v: 1, stopped: false, gone: false, reused: true)))
+        Unknown => Ok(.Doubt("the recorded process identity is unknown"))
+        Same => Ok(.NotApplied("the worker is still running"))
       }
-      Ok(.NotApplied("the worker is still running"))
     }
     "worker.poll" => perform(effect)
     else => Err(model.XdError.Invalid(f"unknown delegate operation {effect.operation}"))
@@ -501,7 +558,7 @@ export proc drive(owner: runtime.Owner, name: Str, settings: Options) -> Result[
         if lease != null and lease.phase != .Done {
           if let checkpoint = lease.checkpoint {
             let state = json.decode(checkpoint)?.require(LeaseState)?
-            if state.state == "held" and state.holder == input.holder {
+            if state.state == "held" and state.holder == input.holder and state.epoch == input.epoch {
               let command = LeaseCommand(v: 1, kind: "release", body: Release(v: 1, epoch: state.epoch, holder: input.holder))
               let sent = send(owner.db, input.lease, command, time.now())?
               if sent == .Delivered {

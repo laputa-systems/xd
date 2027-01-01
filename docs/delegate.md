@@ -29,8 +29,8 @@ The caller computes the scope verdict (`scope_ok`) itself and records it. The fi
 it writes `state: "held"`, `epoch: 1`, `holder`, `target`, `base`, `writable`, `branch` and `claimed_at` in one
 transaction. When `scope_ok` is false the commit writes `state: "free"` with `holder`, `target`, `base` and
 `branch` null and `refused: <reason>`: a refused scope creates no lane. A later claim, release or takeover is a
-`cmd` signal under the one key the record waits on (`awaiting_key(db, task)`), delivered with
-`delegate.send(db, task, LeaseCommand(v: 1, kind, body), now)`:
+`LeaseCommand` delivered with `delegate.send(db, task, LeaseCommand(v: 1, kind, body), now)`, which signals under
+the one key the record waits on (`awaiting_key(db, task)` returns it):
 
 | `kind` | `body` | Effect |
 | --- | --- | --- |
@@ -40,13 +40,19 @@ transaction. When `scope_ok` is false the commit writes `state: "free"` with `ho
 | `worker` | `WorkerRequest{name, argv: [program, args...], cwd, log, poll_ms: Int?}` | Only when a lane is held and `name` is a valid child name: creates the `xd.worker` child `w_.../<name>` whose holder is the lane's holder. Otherwise `refused` is set and no child is created |
 
 Each key carries one command: the checkpoint's `awaiting` number names the key `cmd-<awaiting>` the record parks
-on, and every commit advances it. A signal delivered without using `send` under the right key is refused with
-`Invalid`. Cancelling the lease ends it cancelled with `{v: 1, phase: "cancelled", epoch, holder, target, base,
-branch}`; its live workers are cancelled first by the runtime.
+on, and every commit advances it. A command under an earlier key is already consumed (`conflict`). A signal sent
+with `runtime.signal` under a later key is retained by xd, like any signal sent before its wait, and would be
+consumed when the record later awaits that key: use `delegate.send`, which always addresses the awaited key. A
+malformed body or unknown `kind` under the awaited key is refused: the record stays as it was (holder, epoch and
+lane unchanged), records the reason in `refused` and moves on to the next key. Cancelling the lease ends it
+cancelled with `{v: 1, phase: "cancelled", epoch, holder, target, base, branch}` (the lane fields are null when no
+claim was committed); its live workers are cancelled first by the runtime.
 
 ## `xd.worker`
 
-Input (`WorkerInput`): `{v: 1, lease, holder, argv: [program, args...], cwd, log, poll_ms: Int?}`.
+Input (`WorkerInput`): `{v: 1, lease, holder, epoch, argv: [program, args...], cwd, log, poll_ms: Int?}`. The holder
+and epoch are those of the claim that admitted the worker; a worker admitted at epoch 1 never releases a later
+claim at epoch 2.
 
 A worker's checkpoint (`WorkerState`) carries `phase` (`launching`, `running`, `checking`, `stopping`), the launch
 identity (`pid`, `start` = the process start time in ms), `log`, `exit` (the exit-status file, `<log>.exit`),
@@ -54,10 +60,14 @@ identity (`pid`, `start` = the process start time in ms), `log`, `exit` (the exi
 `rss_bytes` sample.
 
 1. **Launch** (`worker.launch`, policy `Once`, one attempt). The driver starts the program under `/bin/sh -c` in
-   a new session (`setsid`, so its process group id is the pid) with stdout and stderr appended to `log`. The
-   command line carries the launch marker `xd-worker:<effect.key>`, and the wrapper writes the exit status to
-   `exit` after the program ends. The settle value is `{pid, start, exit}`; when the process already ended before
-   its identity was read, `start` is null and the worker ends completed with `phase: "exited"` and the exit status.
+   a new session (`setsid`, so its process group id is the pid) with stdout and stderr redirected to `log` (the
+   file is created or truncated at launch). The command line carries the launch marker `xd-worker:<effect.key>`,
+   and the wrapper writes the exit status to `exit` after the program ends. The settle value is `{pid, start,
+   exit}`: `start` is the process start time in ms; when the process already ended before its identity was read,
+   `start` is null and `exit` carries its status, and the worker ends completed with `phase: "exited"`. When the
+   pid is not yet listed and no exit status is written, the launch settles `Doubt` and the reconcile looks for the
+   marker again. The host must provide `process.list()`: on a host that lists no processes the launch returns
+   `NotApplied` without starting anything.
 2. **Poll** (`worker.poll`, policy `Repeatable`). After the launch settles the worker sleeps until its next poll
    deadline (`SleepUntil`, no resident supervisor). Each poll checks the recorded identity (`pid` and start time):
    a different start time means the pid was reused and the worker is gone. Alive → commit `log_bytes`, `rss_bytes`
@@ -74,9 +84,17 @@ identity (`pid`, `start` = the process start time in ms), `log`, `exit` (the exi
    gets `Reconcile`: the driver scans the process list for the launch marker in a command line. Found → `Applied`
    with that process's identity (never a second spawn). No marker and no exit-status file → `NotApplied`, so the
    single attempt is spent and the worker ends failed (`phase: "failed"`, `note` starting `gave up after 1
-   attempts`). Found exit status without a process → `Applied` with the exit code. A doubtful stop is reconciled
-   the same way: still running → `NotApplied`, so the worker ends cancelled with `stopped: false` and the caller
-   sees that the process is still there; gone → `Applied`.
+   attempts`). Found exit status without a process → `Applied` with the exit code. On a host that lists no
+   processes the reconcile answers `Doubt` rather than claiming nothing happened. A doubtful stop is reconciled the
+   same way: still running → `NotApplied`, so the worker ends cancelled with `stopped: false` and the caller sees
+   that the process is still there; gone → `Applied` (`gone: true`); a reused pid → `Applied` (`reused: true`).
+
+Identity is `pid` plus the recorded start time in ms from `process.list()`. A missing start time is never a
+wildcard: a poll with no recorded start reports the worker gone, and a stop with no recorded start signals
+nothing (`Rejected`). A zombie or dead entry (`Z`, `X`) counts as gone. `stop` signals the process group and the
+process only when the identity still matches, and reports whether a signal was delivered, whether the process is
+gone, and whether the pid now names another process; a pid reused between the identity check and the signal can
+still be signalled (check-then-signal), as with any pid-based kill.
 
 One effect row is written per poll observation for the worker's lifetime; a long-lived worker with a short
 `poll_ms` grows its effect table. Choose `poll_ms` accordingly (the default is one second).
@@ -90,9 +108,10 @@ settled too. `Options{stop_on_idle, store_path}`: `stop_on_idle: false` parks on
 It returns `Report{status: "done" | "idle", kind, verdict, outcome, due}`; `outcome` is the decoded final value.
 
 When the watched task is a worker that finished (completed, failed or cancelled) the driver releases its lease if
-the worker's holder still holds it: it sends a `release` command with the lease's epoch and holder, and drives the
-lease until it is parked again. A lane with several workers is released by its holder through `send` when the
-session settles; the driver only releases for the single worker it watched.
+the lease is still held by the worker's holder at the worker's claim epoch: it sends a `release` command with that
+epoch and holder, and drives the lease until it is parked again. A lane released and claimed again at a higher
+epoch is not freed by an older worker ending. A lane with several workers is released by its holder through `send`
+when the session settles; the driver only releases for the single worker it watched.
 
 `delegate.perform(effect)` and `delegate.reconcile(effect)` are exported for an owner loop of a consumer's own:
 they run one `worker.launch`, `worker.poll` or `worker.stop` effect and answer with a `model.Finding`.
@@ -120,14 +139,16 @@ runtime.close(owner)
 
 ## Evidence and limits
 
-- Tests: `tests/delegate.xsh` (16 frozen cases in `conformance/cases.json`), including real processes: launch and
+- Tests: `tests/delegate.xsh` (19 frozen cases in `conformance/cases.json`), checking the runtime's state laws
+  after every drive, with real processes: launch and
   exit status, cancel of a process group, a doubtful launch reconciled to one process, an unperformed launch
   reconciled not applied, a stop that never ran leaving the process and saying so, identity mismatch never
   signalling, a lease cancellation reaching its workers, a killed worker observed exited, and an owner process
   killed with SIGKILL and a new owner recovering and stopping its worker. Controls for the rules are in
   `conformance/controls.json`.
-- The process identity is `pid` plus the start time in milliseconds from `process.list()`; a missing process table
-  (unsupported host) leaves polls reporting gone and stops reporting gone.
+- The process identity is `pid` plus the start time in milliseconds from `process.list()`; a host that lists no
+  processes cannot launch a worker (`NotApplied`, nothing started), and its polls and stops answer `Rejected` or
+  `Doubt` instead of guessing.
 - `KILL` ends the worker's process group and session (the wrapper leads it); a descendant that starts its own
   session escapes, as with any process-group kill.
 - The exit status is written by the wrapper to `<log>.exit` after the program ends; a worker killed by a signal

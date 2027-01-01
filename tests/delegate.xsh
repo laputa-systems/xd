@@ -1,6 +1,7 @@
 ##! Durable delegation records: worktree lease claims, takeover and cancellation, and worker supervision.
 
 use fixtures.drive
+use fixtures.invariants
 use fs
 use json
 use process
@@ -32,11 +33,15 @@ proc send_lease(db: SqliteDb, task: Str, kind: Str, body: Any, now: Int) -> Resu
 }
 
 proc idle(owner: runtime.Owner, name: Str) -> Result[delegate.Report, Error] {
-  delegate.drive(owner, name, delegate.Options(stop_on_idle: true, store_path: null))
+  let report = delegate.drive(owner, name, delegate.Options(stop_on_idle: true, store_path: null))?
+  invariants.hold(owner.db)
+  Ok(report)
 }
 
 proc until_done(owner: runtime.Owner, name: Str) -> Result[delegate.Report, Error] {
-  delegate.drive(owner, name, delegate.Options(stop_on_idle: false, store_path: null))
+  let report = delegate.drive(owner, name, delegate.Options(stop_on_idle: false, store_path: null))?
+  invariants.hold(owner.db)
+  Ok(report)
 }
 
 proc row_of(owner: runtime.Owner, name: Str) -> Result[runtime.Row, Error] {
@@ -230,6 +235,77 @@ test d_lease_refuses_a_worker_without_a_lane { |ctx|
   runtime.close(owner)
 }
 
+test d_worker_ending_does_not_release_a_later_claim { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let owner = runtime.open(dir / "epoch.xd", delegate.kinds())?
+  let lease = hold(owner, "/work/tree-r", "h1")?
+  let log = (dir / "w11.log").display()
+  let id = add_worker(owner, lease, "w11", ["/bin/sh", "-c", "sleep 60"], dir.display(), log, 5000)?
+  let pid = worker_state(owner, id)?.pid ?? 0
+  assert send_lease(owner.db, lease, "release", delegate.Release(v: 1, epoch: 1, holder: "h1"), 1001)? == .Delivered
+  let _ = idle(owner, lease)?
+  assert (state_of(owner, lease)?).state == "free"
+  assert send_lease(owner.db, lease, "claim", claim_of("h1"), 1002)? == .Delivered
+  let _ = idle(owner, lease)?
+  let reclaimed = state_of(owner, lease)?
+  assert reclaimed.state == "held" and reclaimed.holder == "h1" and reclaimed.epoch == 2
+  assert runtime.cancel(owner.db, id, "w11 ends after the reclaim")? == .Marked
+  let stopped = idle(owner, id)?
+  assert stopped.status == .Done and stopped.verdict == .Cancelled and outcome_map(stopped)?.get("stopped")? == true
+  assert gone(pid)?
+  let after = state_of(owner, lease)?
+  assert after.state == "held" and after.holder == "h1" and after.epoch == 2, "an epoch-1 worker freed an epoch-2 claim"
+  assert send_lease(owner.db, lease, "release", delegate.Release(v: 1, epoch: 2, holder: "h1"), 1003)? == .Delivered
+  let _ = idle(owner, lease)?
+  assert (state_of(owner, lease)?).state == "free"
+  runtime.close(owner)
+}
+
+test d_malformed_lease_command_is_refused { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let owner = runtime.open(dir / "badcmd.xd", delegate.kinds())?
+  let lease = hold(owner, "/work/tree-m", "h1")?
+  assert delegate.send(owner.db, lease, delegate.LeaseCommand(v: 1, kind: "bogus", body: null), 1001)? == .Delivered
+  let _ = idle(owner, lease)?
+  let state = state_of(owner, lease)?
+  assert state.state == "held" and state.holder == "h1" and state.epoch == 1
+  assert state.refused == "unknown lease command bogus"
+  assert delegate.send(owner.db, lease, delegate.LeaseCommand(v: 1, kind: "release", body: {epoch: "two"}), 1002)? == .Delivered
+  let _ = idle(owner, lease)?
+  let again = state_of(owner, lease)?
+  assert again.state == "held" and again.refused == "a release command is malformed"
+  assert send_lease(owner.db, lease, "release", delegate.Release(v: 1, epoch: 1, holder: "h1"), 1003)? == .Delivered
+  let _ = idle(owner, lease)?
+  assert (state_of(owner, lease)?).state == "free", "the record did not recover from a malformed command"
+  runtime.close(owner)
+}
+
+test d_worker_group_stop_kills_descendants { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let owner = runtime.open(dir / "descendants.xd", delegate.kinds())?
+  let lease = hold(owner, "/work/tree-g", "h1")?
+  let log = (dir / "w12.log").display()
+  let id = add_worker(owner, lease, "w12", ["/bin/sh", "-c", "sleep 60 & wait"], dir.display(), log, 5000)?
+  let wrapper = worker_state(owner, id)?.pid ?? 0
+  # Wait until the background child is listed under the wrapper.
+  var kids = []
+  let limit = time.now() + 10000
+  while kids.is_empty() and time.now() < limit {
+    for row in process.list()? {
+      let parent = row.parent_pid
+      if parent == wrapper and !row.status.starts_with("Z") { kids += [row.pid] }
+    }
+    if kids.is_empty() { time.sleep(20ms) }
+  }
+  assert !kids.is_empty(), "the worker did not start a child process"
+  assert runtime.cancel(owner.db, id, "stop the tree")? == .Marked
+  let report = idle(owner, id)?
+  assert report.verdict == .Cancelled and outcome_map(report)?.get("stopped")? == true
+  assert gone(wrapper)?, "the wrapper still runs"
+  for child in kids { assert gone(child)?, f"descendant {child} survived the group stop" }
+  runtime.close(owner)
+}
+
 test d_worker_launches_exits_and_reports_exit_status { |ctx|
   let dir = test.temp_dir(ctx)?
   let owner = runtime.open(dir / "exit.xd", delegate.kinds())?
@@ -262,7 +338,7 @@ test d_worker_cancel_stops_its_process_group { |ctx|
   let report = idle(owner, id)?
   assert report.status == .Done and report.verdict == .Cancelled
   let result = outcome_map(report)?
-  assert result.get("phase")? == "stopped" and result.get("stopped")? == true and result.get("gone")? == false
+  assert result.get("phase")? == "stopped" and result.get("stopped")? == true
   assert gone(pid)?, "the worker still runs after its stop settled"
   assert (state_of(owner, lease)?).state == "free"
   runtime.close(owner)

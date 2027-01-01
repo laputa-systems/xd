@@ -30,7 +30,7 @@ Set `XD_DEPTH=6` to explore all sequences of six events instead of five.
 
 `conformance/controls.json` lists defects. `dev/controls.xsh` puts each into a copy of the runtime and requires a test to
 fail, after showing that the untouched copy passes. It runs `tests/state.xsh`, `tests/events.xsh`, `tests/effects.xsh`,
-`tests/pi.xsh`, the seeded exploration and `tests/delegate.xsh`; the command line, consumer, kill and exhaustive tests
+`tests/pi.xsh`, the seeded exploration and `tests/delegate.xsh` (which also checks the 25 laws after every drive); the command line, consumer, kill and exhaustive tests
 are not part of that suite. A new rule in the runtime needs a control.
 
 ## Power loss
