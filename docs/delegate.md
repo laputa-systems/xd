@@ -149,11 +149,13 @@ runtime.close(owner)
   is the witness-shaped case: two lanes admitted, the parent's holder taken over at epoch 2, the old worker stopped,
   a new worker admitted under the new holder, the other lane cancelled, and the lane released when its worker ends.
   Controls for the rules are in `conformance/controls.json`.
-- Packaging: `xsh dev/package.xsh [--xsh PATH]` writes `out/xd-modules-<12 hex of HEAD>.tar.xz` (top level `xd/` and
-  `xd.xsh`, so the unpack directory is the `XSH_MODULE_PATH` entry), its `.sha256`, and `out/xd-modules-<sha>.files.sha256`
-  with one sha256 per file (independent of tar metadata, for a consumer pinning files). It then unpacks the tarball and
-  drives a `xd.lease` claim and `xd.xsh check` through it with the pinned `xsh` (and with `PATH`'s xsh when `--xsh` is
-  given). Verified against the pinned `12ec751eb`, the XFX `release-41c429e` archive's `bin/xsh` and usr's pinned `9dd90cb`.
+- Packaging: `xsh dev/package.xsh [--xsh PATH]` builds the archive from `git archive HEAD` (never the working tree),
+  writing `out/xd-modules-<12 hex of HEAD>.tar.xz` (top level `xd/` and `xd.xsh`, so the unpack directory is the
+  `XSH_MODULE_PATH` entry), its `.sha256`, and `out/xd-modules-<sha>.files.sha256` with one sha256 per file (independent
+  of tar metadata, for a consumer pinning files). It then unpacks the tarball, checks every manifest line against the
+  unpacked bytes, and drives a `xd.lease` claim and `xd.xsh check` through it with PATH's `xsh` (the pinned runtime),
+  and also with the consumer runtime given as `--xsh PATH` (for the XFX archive's `bin/xsh` or usr's `9dd90cb`). Verified
+  with the pinned `12ec751eb`, the XFX `release-41c429e` archive's `bin/xsh` and usr's pinned `9dd90cb`.
 - Qualified against XFX's shipped `release-41c429e3654dea999a0dd7c88a223bd7b2a81dbc` archive (darwin-arm64) with
   its opt-in adapter `integrations/xd` from xfx `41c429e`: `integrations/xd/tests/delegate.xsh` passes 9/9
   scenarios (`claim`, `worker_turn`, `release_late`, `scope_refusal`, `second_child_refused`, `cancel_xd`,

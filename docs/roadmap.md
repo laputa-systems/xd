@@ -28,12 +28,13 @@ actually produces, and reconciles a doubtful launch exactly as the 2027-01-01 co
 177 total). Qualified against XFX's adapter (`integrations/xd/tests/delegate.xsh`, 9/9 scenarios) and on
 threadripper x86_64 Linux (`tests/delegate.xsh` 22/22).
 
-**Packaged witness support (2027-01-02).** `dev/package.xsh` packs the `xd/` tree and `xd.xsh` into
-`out/xd-modules-<HEAD>.tar.xz` with its sha256 and verifies the tarball by unpacking it and driving a `xd.lease`
-claim and `xd.xsh check` from it, with the pinned `xsh`, the XFX `release-41c429e` archive's `bin/xsh` and usr's
-pinned XSH `9dd90cb`. The witness-shaped case `d_witness_two_lanes_takeover_and_cancel` (two lanes, takeover at
-epoch 2, old worker stopped, new worker under the new holder, the other lane cancelled, release) adds one frozen
-case (23 delegate, 178 total). No production default changed.
+**Packaged witness support (2027-01-02).** `dev/package.xsh` packs the `xd/` tree and `xd.xsh` at HEAD into
+`out/xd-modules-<HEAD>.tar.xz` with its sha256 and per-file manifest, and verifies the tarball by unpacking it,
+checking the manifest and driving a `xd.lease` claim and `xd.xsh check` from it, with the pinned `xsh` and a
+consumer runtime passed as `--xsh` (the XFX `release-41c429e` archive's `bin/xsh`, usr's pinned XSH `9dd90cb`).
+The witness-shaped case `d_witness_two_lanes_takeover_and_cancel` (two lanes, takeover at epoch 2, old worker
+stopped, new worker under the new holder, the other lane cancelled, release) adds one frozen case (23 delegate,
+178 total). No production default changed.
 
 ## Sequencing and ownership
 
