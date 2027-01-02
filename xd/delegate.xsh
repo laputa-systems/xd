@@ -377,7 +377,8 @@ export proc worker_cancel(view: runtime.View, now: Int) -> Result[model.Step, Er
   if state.phase == "launching" {
     let note = match view.wake {
       model.Settled(.Applied(_)) => "the launched process had already ended before its identity was read"
-      model.Settled(.NotApplied(text)) => text
+      model.Settled(.Rejected(text)) => text
+      model.Dropped => "the launch did not run; nothing was started"
       else => "the launch was still unsettled; its process, if any, was left to reconcile"
     }
     return Ok(finished(.Cancelled, {v: 1, phase: "cancelled", note: note}))
@@ -388,8 +389,11 @@ export proc worker_cancel(view: runtime.View, now: Int) -> Result[model.Step, Er
 # How a recorded process identity stands now.
 enum Standing: Str { Same = "same", Gone = "gone", Reused = "reused", Unknown = "unknown" }
 
-# One process-table read: `null` when this host lists no processes at all (the table names the current process).
-proc table() -> Result[List[ProcRow]?, Error] {
+# One process-table read. `rows` is null when this host lists no processes at all; `lists` is true when the table
+# names the current process.
+type Table = {rows: List[ProcRow]?, lists: Bool}
+
+proc table() -> Result[Table, Error] {
   let me = process.current_pid()?
   if let Ok(rows) = process.list() {
     let all: List[ProcRow] = collect {
@@ -398,18 +402,22 @@ proc table() -> Result[List[ProcRow]?, Error] {
           argv: row.argv)
       }
     }
-    for row in all { return Ok(all) when row.pid == me }
+    for row in all { return Ok(Table(rows: all, lists: true)) when row.pid == me }
+    Ok(Table(rows: all, lists: false))
+  } else {
+    Ok(Table(rows: null, lists: false))
   }
-  Ok(null)
 }
+
+pure no_table() -> Table { Table(rows: null, lists: false) }
 
 pure not_listed(status: Str) -> Bool { status.starts_with("Z") or status.starts_with("X") }
 
 # Compare a recorded `pid` and process start time with one process-table read. `start` is never a wildcard: without
 # it the identity is unknown. A zombie or dead entry is gone; a different start time means the pid was reused.
-pure standing_of(rows: List[ProcRow]?, pid: Int, start: Int?) -> Standing {
-  return .Unknown when rows == null
-  for row in rows {
+pure standing_of(tab: Table, pid: Int, start: Int?) -> Standing {
+  return .Unknown when !tab.lists
+  for row in tab.rows ?? [] {
     if row.pid == pid {
       return .Gone when not_listed(row.status)
       return .Unknown when start == null
@@ -420,16 +428,16 @@ pure standing_of(rows: List[ProcRow]?, pid: Int, start: Int?) -> Standing {
 }
 
 # Start time of a live listed process, from the same table read; `null` when the table does not name it.
-pure start_in(rows: List[ProcRow]?, pid: Int) -> Int? {
-  for row in rows ?? [] {
+pure start_in(tab: Table, pid: Int) -> Int? {
+  for row in tab.rows ?? [] {
     return row.start_time_ms when row.pid == pid and !not_listed(row.status)
   }
   null
 }
 
 # Resident set of the recorded identity, from the same table read.
-pure rss_in(rows: List[ProcRow]?, pid: Int, start: Int?) -> Int? {
-  for row in rows ?? [] {
+pure rss_in(tab: Table, pid: Int, start: Int?) -> Int? {
+  for row in tab.rows ?? [] {
     if row.pid == pid and !not_listed(row.status) {
       return null when start == null or row.start_time_ms != start
       return row.rss_bytes
@@ -445,15 +453,14 @@ export proc perform(effect: runtime.Effect) -> Result[model.Finding, Error] {
   match effect.operation {
     "worker.launch" => {
       let payload = effect.payload.require(LaunchPayload)?
-      let before = table()?
-      return Ok(.NotApplied("this host lists no processes")) when before == null
+      return Ok(.NotApplied("this host lists no processes")) unless table()?.lists
       var argv = ["/bin/sh", "-c", WRAPPER, launch_marker(effect.key)]
       argv += payload.argv
       let plan = process.command_argv("/bin/sh", argv, cwd: fp"{payload.cwd}", env: {XD_WORKER_EXIT: payload.exit},
         stdout: fp"{payload.log}", stderr: fp"{payload.log}", detach: true, new_session: true)
       if let Ok(child) = process.spawn(plan) {
         let pid = child.pid
-        let start = start_in(table()?, pid)
+        let start = start_in(table() ?? no_table(), pid)
         return Ok(.Applied(LaunchApplied(v: 1, pid:, start:, exit: null))) when start != null
         let exit = exit_of(payload.exit)?
         return Ok(.Applied(LaunchApplied(v: 1, pid:, start: null, exit:))) when exit != null
@@ -464,9 +471,11 @@ export proc perform(effect: runtime.Effect) -> Result[model.Finding, Error] {
     }
     "worker.poll" => {
       let payload = effect.payload.require(PollPayload)?
-      let bytes = log_bytes_of(payload.log)?
       let rows = table()?
-      match standing_of(rows, payload.pid, payload.start) {
+      let stand = standing_of(rows, payload.pid, payload.start)
+      # The log size is read after the identity check, so a worker that just exited is reported with the log it wrote.
+      let bytes = log_bytes_of(payload.log)?
+      match stand {
         Same => Ok(.Applied(PollApplied(v: 1, alive: true, exit: null, log_bytes: bytes, rss_bytes: rss_in(rows, payload.pid, payload.start), cpu_ms: null)))
         Gone => Ok(.Applied(PollApplied(v: 1, alive: false, exit: exit_of(payload.exit)?, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
         Reused => Ok(.Applied(PollApplied(v: 1, alive: false, exit: null, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
@@ -501,9 +510,9 @@ export proc reconcile(effect: runtime.Effect) -> Result[model.Finding, Error] {
     "worker.launch" => {
       let payload = effect.payload.require(LaunchPayload)?
       let marker = launch_marker(effect.key)
-      let rows = table()?
-      return Ok(.Doubt("this host lists no processes")) when rows == null
-      for row in rows {
+      let tab = table()?
+      return Ok(.Doubt("this host lists no processes")) when tab.rows == null
+      for row in tab.rows {
         continue when not_listed(row.status)
         let text = row.argv
         if marker in text {
@@ -512,6 +521,7 @@ export proc reconcile(effect: runtime.Effect) -> Result[model.Finding, Error] {
       }
       let exit = exit_of(payload.exit)?
       return Ok(.Applied(LaunchApplied(v: 1, pid: 0, start: null, exit:))) when exit != null
+      return Ok(.Doubt("this host lists no processes")) unless tab.lists
       Ok(.NotApplied("no process carries the launch marker"))
     }
     "worker.stop" => {
