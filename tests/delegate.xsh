@@ -728,7 +728,7 @@ test d_worker_cancel_before_launch_runs { |ctx|
   let report = idle(owner, id)?
   assert report.status == .Done and report.verdict == .Cancelled
   let result = outcome_map(report)?
-  assert result.get("phase")? == "cancelled" and result.get("note")? == "the launch did not run; nothing was started"
+  assert result.get("phase")? == "cancelled" and result.get("note")? == "the launch did not apply; nothing was started"
   assert (state_of(owner, lease)?).state == "free"
   runtime.close(owner)
 }

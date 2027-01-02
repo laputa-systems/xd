@@ -378,8 +378,10 @@ export proc worker_cancel(view: runtime.View, now: Int) -> Result[model.Step, Er
     let note = match view.wake {
       model.Settled(.Applied(_)) => "the launched process had already ended before its identity was read"
       model.Settled(.Rejected(text)) => text
-      model.Dropped => "the launch did not run; nothing was started"
-      else => "the launch was still unsettled; its process, if any, was left to reconcile"
+      model.Settled(.Doubt(text)) => text
+      model.Settled(.NotApplied(text)) => text
+      model.Dropped => "the launch did not apply; nothing was started"
+      else => "the launch did not settle"
     }
     return Ok(finished(.Cancelled, {v: 1, phase: "cancelled", note: note}))
   }
