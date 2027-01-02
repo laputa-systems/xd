@@ -40,9 +40,10 @@ copies an existing store there without removing the original. See [State home](d
 xsh dev/check-runtime.xsh
 xsht check .
 xsht lint .
-xsht test                                   # 177 frozen cases, about a minute
+xsht test                                   # 178 frozen cases, about a minute
 xsh dev/controls.xsh                        # 107 deliberate defects, all of which the control suite must notice
 xsh dev/verify.xsh . "$(git rev-parse HEAD)" # score report of a clean checkout
+xsh dev/package.xsh                          # out/xd-modules-<sha>.tar.xz (xd/ + xd.xsh), verified with the pinned xsh
 sudo env "PATH=$PATH" xsh dev/powercut.xsh DIRECTORY   # Linux, on a disposable machine
 xsh dev/reboot.xsh DIRECTORY                # Linux x86_64 with KVM, restarts a real kernel under load
 xsh dev/shadow.xsh [DIRECTORY]              # replays sanitized usr fleet traces through xd
