@@ -36,6 +36,16 @@ The witness-shaped case `d_witness_two_lanes_takeover_and_cancel` (two lanes, ta
 stopped, new worker under the new holder, the other lane cancelled, release) adds one frozen case (23 delegate,
 178 total). No production default changed.
 
+**Bridge-free witness passed (2027-01-02).** usr's `tools/xfx-adoption-witness/test.sh` passed 9/9 on the packaged
+XFX archive `release-6d93c7b5fc0b45fa8202ef4ca8de32863681a1cf` (xfx `main` `6d93c7b`; recorded in xfx `docs/roadmap.md`),
+which ships the XD module frozen at `6dea363` (byte-identical to this repository's `xd/` and `xd.xsh` at `f7bc081`):
+two scoped children admitted as `xd.lease`/`xd.worker`, the parent SIGKILLed with its detached workers alive, a new
+parent recovering ownership (XFX's answer/resume handoff, which usr's BR-06 row records as the takeover), child 1
+answered and steered to completion, child 2 cancelled (worker verdict cancelled/stopped, lease free), the MCP receipts
+equal to `xfx observe --json` and the XD store, and `xd.xsh check` integrity ok, with no repository on the module path
+and no bridge state. The `xd.lease` takeover command at epoch 2 is proven by XFX's packaged XD fixture, which passed
+10/10 against the same archive. No XD-side defect surfaced; no production default changed.
+
 ## Sequencing and ownership
 
 The owner moved the hard gates from implementation to consumer integration on 2026-12-25:
