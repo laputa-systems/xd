@@ -147,6 +147,14 @@ runtime.close(owner)
   signalling, a lease cancellation reaching its workers, a killed worker observed exited, and an owner process
   killed with SIGKILL and a new owner recovering and stopping its worker. Controls for the rules are in
   `conformance/controls.json`.
+- Qualified against XFX's shipped `release-41c429e3654dea999a0dd7c88a223bd7b2a81dbc` archive (darwin-arm64) with
+  its opt-in adapter `integrations/xd` from xfx `41c429e`: `integrations/xd/tests/delegate.xsh` passes 9/9
+  scenarios (`claim`, `worker_turn`, `release_late`, `scope_refusal`, `second_child_refused`, `cancel_xd`,
+  `cancel_action`, `takeover`, `crash_recovery`) with `xd` main `6dea363` on the module path; the archive does
+  not ship the adapter (usr bridge adoption is usr's).
+- Runs under usr's pinned XSH `release-9dd90cb10f2abd04420fc06fe99a5418b279f99a` as well as the xd-pinned
+  `release-12ec751eb`: a claim, a worker launch to exit and `xd.xsh cancel` on the record were exercised on
+  `9dd90cb` with `xd` main `6dea363`.
 - The process identity is `pid` plus the start time in milliseconds from `process.list()`; a host that lists no
   processes cannot launch a worker (`NotApplied`, nothing started), and its polls and stops answer `Rejected` or
   `Doubt` instead of guessing.
