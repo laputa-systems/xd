@@ -77,11 +77,15 @@ let short = rev.trim()[0..12]
 let out = fs.cwd()? / "out"
 out.mkdir()
 let expected = f"w_{hash.sha256(bytes.from_text("/work/package-probe")).hex()[..48]}"
-tempdir stage {
+# Staged on the repository's own filesystem so the final rename is a same-device atomic replace.
+let scratch = fs.cwd()? / ".work/tmp"
+let _ = scratch.mkdir()
+tempdir stage at scratch / f"package-{process.current_pid()?}" {
   let root = stage / "xd-root"
   root.mkdir()
-  # The archive is built from HEAD so the packed bytes are exactly what the revision names.
-  let _ = say(["sh", "-c", f"git archive HEAD xd xd.xsh | tar -x -C '{root}'"])?
+  # The archive is built from HEAD so the packed bytes are exactly what the revision names. `-p` keeps member modes
+  # independent of the caller's umask.
+  let _ = say(["sh", "-c", f"git archive HEAD xd xd.xsh | tar -xp -C '{root}'"])?
   let tree = root / "xd"
   var names = ["xd.xsh"]
   var manifest = [f"{hash.digest_file(root / "xd.xsh", "sha256")?.hex()}  xd.xsh"]
@@ -98,8 +102,7 @@ tempdir stage {
   verify(packed, digest, ordered, pinned, expected, "pinned xsh")
   if extra { verify(packed, digest, ordered, fp"{args[1]}", expected, "consumer xsh") }
   let archive = out / f"xd-modules-{short}.tar.xz"
-  if archive.exists() { let _ = archive.remove() }
-  packed.rename(to: archive)
+  packed.rename(to: archive, overwrite: true)
   (out / f"xd-modules-{short}.tar.xz.sha256").write_atomic(f"{digest}  {archive.name}\n")
   (out / f"xd-modules-{short}.files.sha256").write_atomic((ordered |> join("\n")) + "\n")
   print (json.encode({archive: archive.display(), sha256: digest, bytes: (fs.stat(archive)?).size})?)
