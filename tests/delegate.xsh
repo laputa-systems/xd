@@ -757,3 +757,44 @@ test d_worker_cancel_after_refused_launch_reports_why { |ctx|
   assert markers(effect.key)? == 0
   runtime.close(owner)
 }
+
+test d_witness_two_lanes_takeover_and_cancel { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let owner = runtime.open(dir / "witness.xd", delegate.kinds())?
+  let lane_a = hold(owner, "/work/witness-a", "parent-1")?
+  let lane_b = hold(owner, "/work/witness-b", "parent-1")?
+  let id_a = add_worker(owner, lane_a, "w1", ["/bin/sh", "-c", "sleep 60"], dir.display(), (dir / "a1.log").display(), 5000)?
+  let id_b = add_worker(owner, lane_b, "w1", ["/bin/sh", "-c", "sleep 60"], dir.display(), (dir / "b1.log").display(), 5000)?
+  let pid_a = worker_state(owner, id_a)?.pid ?? 0
+  let pid_b = worker_state(owner, id_b)?.pid ?? 0
+  assert !gone(pid_a)? and !gone(pid_b)?
+  # The parent session dies; a new parent session takes over lane A and abandons lane B.
+  assert send_lease(owner.db, lane_a, "takeover", takeover_of("parent-2", 1), 2000)? == .Delivered
+  let _ = idle(owner, lane_a)?
+  let taken = state_of(owner, lane_a)?
+  assert taken.state == "held" and taken.holder == "parent-2" and taken.epoch == 2
+  # The old worker is stopped by identity and a fresh worker is admitted under the new holder at epoch 2.
+  assert runtime.cancel(owner.db, id_a, "ownership moved to parent-2")? == .Marked
+  let first = idle(owner, id_a)?
+  assert first.status == .Done and first.verdict == .Cancelled and outcome_map(first)?.get("stopped")? == true
+  assert gone(pid_a)?, "the old worker survived the takeover of its lane"
+  let still = state_of(owner, lane_a)?
+  assert still.state == "held" and still.holder == "parent-2" and still.epoch == 2, "the old worker's end released the new holder's lane"
+  let id_a2 = add_worker(owner, lane_a, "w2", ["/bin/sh", "-c", "sleep 60"], dir.display(), (dir / "a2.log").display(), 5000)?
+  let pid_a2 = worker_state(owner, id_a2)?.pid ?? 0
+  assert !gone(pid_a2)? and pid_a2 != pid_a
+  # Lane B is abandoned: its worker stops and the lane ends cancelled.
+  assert runtime.cancel(owner.db, lane_b, "abandoned on handoff")? == .Marked
+  let other = idle(owner, id_b)?
+  assert other.status == .Done and other.verdict == .Cancelled and outcome_map(other)?.get("stopped")? == true
+  assert gone(pid_b)?, "the worker of the abandoned lane survived"
+  let ended = idle(owner, lane_b)?
+  assert ended.status == .Done and ended.verdict == .Cancelled and row_of(owner, lane_b)?.verdict == .Cancelled
+  # The new holder stops its worker and releases lane A at its own epoch.
+  assert runtime.cancel(owner.db, id_a2, "session settled")? == .Marked
+  let last = idle(owner, id_a2)?
+  assert last.status == .Done and outcome_map(last)?.get("stopped")? == true and gone(pid_a2)?
+  let held = state_of(owner, lane_a)?
+  assert held.state == "free", "the lane was not released when the worker ended at its holder and epoch"
+  runtime.close(owner)
+}
