@@ -140,7 +140,7 @@ runtime.close(owner)
 
 ## Evidence and limits
 
-- Tests: `tests/delegate.xsh` (20 frozen cases in `conformance/cases.json`), checking the runtime's state laws
+- Tests: `tests/delegate.xsh` (22 frozen cases in `conformance/cases.json`), checking the runtime's state laws
   after every drive, with real processes: launch and
   exit status, cancel of a process group, a doubtful launch reconciled to one process, an unperformed launch
   reconciled not applied, a stop that never ran leaving the process and saying so, identity mismatch never

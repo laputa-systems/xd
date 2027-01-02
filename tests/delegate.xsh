@@ -709,3 +709,51 @@ runtime.close(owner)?
   assert lease_state.state == "free", "the lease stayed held after the worker stopped"
   runtime.close(again)
 }
+
+test d_worker_cancel_before_launch_runs { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let path = dir / "cancel-early.xd"
+  let owner = runtime.open(path, delegate.kinds())?
+  let lease = hold(owner, "/work/tree-e", "h1")?
+  let log = (dir / "w12.log").display()
+  let request = delegate.WorkerRequest(v: 1, name: "w12", argv: ["/bin/sh", "-c", "sleep 60"], cwd: dir.display(), log:, poll_ms: 5000)
+  assert send_lease(owner.db, lease, "worker", request, 1001)? == .Delivered
+  let lease_view = next_advance(owner, 1002)?
+  committed(owner, lease_view, delegate.lease_step(lease_view, 1002)?, 1002)
+  let id = f"{lease}/w12"
+  let started = next_advance(owner, 1003)?
+  committed(owner, started, delegate.worker_step(started, 1003)?, 1003)
+  # The worker is cancelled while its launch effect is recorded but has not begun.
+  assert runtime.cancel(owner.db, id, "never mind")? == .Marked
+  let report = idle(owner, id)?
+  assert report.status == .Done and report.verdict == .Cancelled
+  let result = outcome_map(report)?
+  assert result.get("phase")? == "cancelled" and result.get("note")? == "the launch did not apply; nothing was started"
+  assert (state_of(owner, lease)?).state == "free"
+  runtime.close(owner)
+}
+
+test d_worker_cancel_after_refused_launch_reports_why { |ctx|
+  let dir = test.temp_dir(ctx)?
+  let path = dir / "cancel-refused.xd"
+  let owner = runtime.open(path, delegate.kinds())?
+  let lease = hold(owner, "/work/tree-f", "h1")?
+  let log = (dir / "w13.log").display()
+  let request = delegate.WorkerRequest(v: 1, name: "w13", argv: ["/bin/sh", "-c", "sleep 60"], cwd: dir.display(), log:, poll_ms: 5000)
+  assert send_lease(owner.db, lease, "worker", request, 1001)? == .Delivered
+  let lease_view = next_advance(owner, 1002)?
+  committed(owner, lease_view, delegate.lease_step(lease_view, 1002)?, 1002)
+  let id = f"{lease}/w13"
+  let started = next_advance(owner, 1003)?
+  committed(owner, started, delegate.worker_step(started, 1003)?, 1003)
+  let effect = next_perform(owner, 1004)?
+  # A launch that could not run is settled not applied; cancelled before the worker consumes it.
+  let _ = runtime.settle(owner, effect, .NotApplied("this host lists no processes"), 1005)?
+  assert runtime.cancel(owner.db, id, "cancel after the refusal")? == .Marked
+  let report = idle(owner, id)?
+  assert report.status == .Done and report.verdict == .Cancelled
+  let result = outcome_map(report)?
+  assert result.get("phase")? == "cancelled" and result.get("note")? == "gave up after 1 attempts: this host lists no processes"
+  assert markers(effect.key)? == 0
+  runtime.close(owner)
+}
