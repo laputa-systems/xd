@@ -100,6 +100,9 @@ export type StopPayload = {v: Int, pid: Int, start: Int?}
 ## Result of a stop: whether the recorded process was signalled, was already gone, or the pid now names another process.
 export type StopApplied = {v: Int, stopped: Bool, gone: Bool, reused: Bool}
 
+# One row of the process table as process.list() reports it.
+type ProcRow = {pid: Int, status: Str, start_time_ms: Int, rss_bytes: Int?, argv: Str}
+
 ## What one `drive` call ended with: the watched task finished, or the store has nothing runnable right now.
 export enum ReportStatus: Str { Done = "done", Idle = "idle" }
 
@@ -372,7 +375,12 @@ export proc worker_cancel(view: runtime.View, now: Int) -> Result[model.Step, Er
     return Ok(model.Step(children: [], move: .Perform({...state, phase: "stopping"}, request)))
   }
   if state.phase == "launching" {
-    return Ok(finished(.Cancelled, {v: 1, phase: "cancelled", note: "the launch was still unsettled; its process, if any, was left to reconcile"}))
+    let note = match view.wake {
+      model.Settled(.Applied(_)) => "the launched process had already ended before its identity was read"
+      model.Settled(.NotApplied(text)) => text
+      else => "the launch was still unsettled; its process, if any, was left to reconcile"
+    }
+    return Ok(finished(.Cancelled, {v: 1, phase: "cancelled", note: note}))
   }
   Ok(finished(.Cancelled, {v: 1, phase: "cancelled", note: "nothing was running"}))
 }
@@ -380,60 +388,54 @@ export proc worker_cancel(view: runtime.View, now: Int) -> Result[model.Step, Er
 # How a recorded process identity stands now.
 enum Standing: Str { Same = "same", Gone = "gone", Reused = "reused", Unknown = "unknown" }
 
-# Whether this host lists processes at all: process.list() names the running process.
-proc table_ok() -> Result[Bool, Error] {
+# One process-table read: `null` when this host lists no processes at all (the table names the current process).
+proc table() -> Result[List[ProcRow]?, Error] {
   let me = process.current_pid()?
   if let Ok(rows) = process.list() {
-    for row in rows { return Ok(true) when row.pid == me }
-    Ok(false)
-  } else {
-    Ok(false)
+    let all: List[ProcRow] = collect {
+      for row in rows {
+        yield ProcRow(pid: row.pid, status: row.status, start_time_ms: row.start_time_ms, rss_bytes: row.rss_bytes,
+          argv: row.argv)
+      }
+    }
+    for row in all { return Ok(all) when row.pid == me }
   }
+  Ok(null)
 }
 
 pure not_listed(status: Str) -> Bool { status.starts_with("Z") or status.starts_with("X") }
 
-# Compare a recorded `pid` and process start time with the process table. `start` is never a wildcard: without it
-# the identity is unknown. A zombie or dead entry is gone; a different start time means the pid was reused.
-proc standing(pid: Int, start: Int?) -> Result[Standing, Error] {
-  guard table_ok() else { return Ok(.Unknown) }
-  if let Ok(rows) = process.list() {
-    for row in rows {
-      if row.pid == pid {
-        return Ok(.Gone) when not_listed(row.status)
-        return Ok(.Unknown) when start == null
-        return Ok(if row.start_time_ms == start { .Same } else { .Reused })
-      }
+# Compare a recorded `pid` and process start time with one process-table read. `start` is never a wildcard: without
+# it the identity is unknown. A zombie or dead entry is gone; a different start time means the pid was reused.
+pure standing_of(rows: List[ProcRow]?, pid: Int, start: Int?) -> Standing {
+  return .Unknown when rows == null
+  for row in rows {
+    if row.pid == pid {
+      return .Gone when not_listed(row.status)
+      return .Unknown when start == null
+      return if row.start_time_ms == start { .Same } else { .Reused }
     }
-    Ok(.Gone)
-  } else {
-    Ok(.Unknown)
   }
+  .Gone
 }
 
-proc start_of(pid: Int) -> Result[Int?, Error] {
-  if let Ok(rows) = process.list() {
-    for row in rows {
-      return Ok(row.start_time_ms) when row.pid == pid and !not_listed(row.status)
-    }
-    Ok(null)
-  } else {
-    Ok(null)
+# Start time of a live listed process, from the same table read; `null` when the table does not name it.
+pure start_in(rows: List[ProcRow]?, pid: Int) -> Int? {
+  for row in rows ?? [] {
+    return row.start_time_ms when row.pid == pid and !not_listed(row.status)
   }
+  null
 }
 
-proc rss_of(pid: Int, start: Int?) -> Result[Int?, Error] {
-  if let Ok(rows) = process.list() {
-    for row in rows {
-      if row.pid == pid and !not_listed(row.status) {
-        return Ok(null) when start == null or row.start_time_ms != start
-        return Ok(row.rss_bytes)
-      }
+# Resident set of the recorded identity, from the same table read.
+pure rss_in(rows: List[ProcRow]?, pid: Int, start: Int?) -> Int? {
+  for row in rows ?? [] {
+    if row.pid == pid and !not_listed(row.status) {
+      return null when start == null or row.start_time_ms != start
+      return row.rss_bytes
     }
-    Ok(null)
-  } else {
-    Ok(null)
   }
+  null
 }
 
 pure launch_marker(key: Str) -> Str { f"xd-worker:{key}" }
@@ -443,14 +445,15 @@ export proc perform(effect: runtime.Effect) -> Result[model.Finding, Error] {
   match effect.operation {
     "worker.launch" => {
       let payload = effect.payload.require(LaunchPayload)?
-      return Ok(.NotApplied("this host lists no processes")) unless table_ok()
+      let before = table()?
+      return Ok(.NotApplied("this host lists no processes")) when before == null
       var argv = ["/bin/sh", "-c", WRAPPER, launch_marker(effect.key)]
       argv += payload.argv
       let plan = process.command_argv("/bin/sh", argv, cwd: fp"{payload.cwd}", env: {XD_WORKER_EXIT: payload.exit},
         stdout: fp"{payload.log}", stderr: fp"{payload.log}", detach: true, new_session: true)
       if let Ok(child) = process.spawn(plan) {
         let pid = child.pid
-        let start = start_of(pid)?
+        let start = start_in(table()?, pid)
         return Ok(.Applied(LaunchApplied(v: 1, pid:, start:, exit: null))) when start != null
         let exit = exit_of(payload.exit)?
         return Ok(.Applied(LaunchApplied(v: 1, pid:, start: null, exit:))) when exit != null
@@ -462,8 +465,9 @@ export proc perform(effect: runtime.Effect) -> Result[model.Finding, Error] {
     "worker.poll" => {
       let payload = effect.payload.require(PollPayload)?
       let bytes = log_bytes_of(payload.log)?
-      match standing(payload.pid, payload.start)? {
-        Same => Ok(.Applied(PollApplied(v: 1, alive: true, exit: null, log_bytes: bytes, rss_bytes: rss_of(payload.pid, payload.start)?, cpu_ms: null)))
+      let rows = table()?
+      match standing_of(rows, payload.pid, payload.start) {
+        Same => Ok(.Applied(PollApplied(v: 1, alive: true, exit: null, log_bytes: bytes, rss_bytes: rss_in(rows, payload.pid, payload.start), cpu_ms: null)))
         Gone => Ok(.Applied(PollApplied(v: 1, alive: false, exit: exit_of(payload.exit)?, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
         Reused => Ok(.Applied(PollApplied(v: 1, alive: false, exit: null, log_bytes: bytes, rss_bytes: null, cpu_ms: null)))
         Unknown => Ok(.Rejected("the recorded process identity is unknown: no start time or no process table"))
@@ -471,7 +475,7 @@ export proc perform(effect: runtime.Effect) -> Result[model.Finding, Error] {
     }
     "worker.stop" => {
       let payload = effect.payload.require(StopPayload)?
-      match standing(payload.pid, payload.start)? {
+      match standing_of(table()?, payload.pid, payload.start) {
         Gone => Ok(.Applied(StopApplied(v: 1, stopped: false, gone: true, reused: false)))
         Reused => Ok(.Applied(StopApplied(v: 1, stopped: false, gone: false, reused: true)))
         Unknown => Ok(.Rejected("the recorded process identity is unknown; nothing was signalled"))
@@ -479,7 +483,7 @@ export proc perform(effect: runtime.Effect) -> Result[model.Finding, Error] {
           let group = process.kill_group(payload.pid, signal: "KILL")
           let single = process.kill(payload.pid, signal: "KILL")
           let signalled = group is Ok(_) or single is Ok(_)
-          match standing(payload.pid, payload.start)? {
+          match standing_of(table()?, payload.pid, payload.start) {
             Gone => Ok(.Applied(StopApplied(v: 1, stopped: signalled, gone: true, reused: false)))
             Reused => Ok(.Applied(StopApplied(v: 1, stopped: signalled, gone: false, reused: true)))
             else => Ok(.Applied(StopApplied(v: 1, stopped: signalled, gone: false, reused: false)))
@@ -497,25 +501,22 @@ export proc reconcile(effect: runtime.Effect) -> Result[model.Finding, Error] {
     "worker.launch" => {
       let payload = effect.payload.require(LaunchPayload)?
       let marker = launch_marker(effect.key)
-      if let Ok(rows) = process.list() {
-        for row in rows {
-          continue when not_listed(row.status)
-          let text = row.argv
-          if marker in text {
-            return Ok(.Applied(LaunchApplied(v: 1, pid: row.pid, start: row.start_time_ms, exit: null)))
-          }
+      let rows = table()?
+      return Ok(.Doubt("this host lists no processes")) when rows == null
+      for row in rows {
+        continue when not_listed(row.status)
+        let text = row.argv
+        if marker in text {
+          return Ok(.Applied(LaunchApplied(v: 1, pid: row.pid, start: row.start_time_ms, exit: null)))
         }
-      } else {
-        return Ok(.Doubt("this host lists no processes"))
       }
       let exit = exit_of(payload.exit)?
       return Ok(.Applied(LaunchApplied(v: 1, pid: 0, start: null, exit:))) when exit != null
-      return Ok(.Doubt("this host lists no processes")) unless table_ok()
       Ok(.NotApplied("no process carries the launch marker"))
     }
     "worker.stop" => {
       let payload = effect.payload.require(StopPayload)?
-      match standing(payload.pid, payload.start)? {
+      match standing_of(table()?, payload.pid, payload.start) {
         Gone => Ok(.Applied(StopApplied(v: 1, stopped: false, gone: true, reused: false)))
         Reused => Ok(.Applied(StopApplied(v: 1, stopped: false, gone: false, reused: true)))
         Unknown => Ok(.Doubt("the recorded process identity is unknown"))
